@@ -1,92 +1,65 @@
+// =====================================================================
+// BÀI TẬP 3.2: BẤT ĐỒNG BỘ VÀ PROMISE (Lộ trình Backend)
+// Yêu cầu:
+// • Đọc một file text bằng fs.promises.readFile và in số dòng.
+// • Viết hàm sleep(ms) trả về Promise rồi gọi 3 lần tuần tự và song song bằng Promise.all, so sánh thời gian.
+// =====================================================================
+
 import * as fs from 'fs';
-import * as path from 'path';
 
-/**
- * Bài tập 3.2: Node.js: npm, module và bất đồng bộ (async/await)
- * 1. Đọc một file text bằng fs.promises.readFile và in số dòng.
- * 2. Viết hàm sleep(ms) trả về Promise rồi gọi 3 lần tuần tự và song song bằng Promise.all, so sánh thời gian.
- */
-
-/**
- * Đọc file text bằng fs.promises.readFile và trả về số dòng của file.
- */
-export async function countLines(filePath: string): Promise<number> {
-  const content = await fs.promises.readFile(filePath, 'utf-8');
-  // Chia theo ký tự xuống dòng (\r\n hoặc \n)
-  const lines = content.split(/\r?\n/);
-  // Nếu file kết thúc bằng dòng trống thì trừ dòng cuối nếu cần, hoặc đếm toàn bộ dòng
-  return lines.length;
-}
-
-/**
- * Hàm sleep(ms) trả về Promise sẽ giải quyết sau khoảng thời gian ms
- */
-export function sleep(ms: number): Promise<void> {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Chạy 3 lần sleep tuần tự (Sequential)
- */
-export async function runSequential(durationMs: number = 300): Promise<number> {
-  const startTime = Date.now();
-  console.log(`[Tuần tự] Bắt đầu gọi sleep(${durationMs}ms) lần 1...`);
-  await sleep(durationMs);
-  console.log(`[Tuần tự] Bắt đầu gọi sleep(${durationMs}ms) lần 2...`);
-  await sleep(durationMs);
-  console.log(`[Tuần tự] Bắt đầu gọi sleep(${durationMs}ms) lần 3...`);
-  await sleep(durationMs);
-  const elapsed = Date.now() - startTime;
-  console.log(`=> [Tuần tự] Hoàn thành sau: ${elapsed} ms\n`);
-  return elapsed;
-}
-
-/**
- * Chạy 3 lần sleep song song bằng Promise.all (Parallel)
- */
-export async function runParallel(durationMs: number = 300): Promise<number> {
-  const startTime = Date.now();
-  console.log(`[Song song] Bắt đầu kích hoạt 3 tác vụ sleep(${durationMs}ms) cùng lúc bằng Promise.all...`);
-  await Promise.all([sleep(durationMs), sleep(durationMs), sleep(durationMs)]);
-  const elapsed = Date.now() - startTime;
-  console.log(`=> [Song song] Hoàn thành sau: ${elapsed} ms\n`);
-  return elapsed;
-}
-
-async function main() {
-  console.log('=== BÀI TẬP 3.2 ===\n');
-
-  // Phần 1: Đọc file text và in số dòng
-  const targetFile = path.join(__dirname, 'sample.txt');
-  console.log(`1. Đọc file text: ${targetFile}`);
+// 1. Đọc một file text bằng fs.promises.readFile và in số dòng
+export async function readTextFileAndPrintLines(filePath: string): Promise<void> {
   try {
-    const linesCount = await countLines(targetFile);
-    const content = await fs.promises.readFile(targetFile, 'utf-8');
-    console.log('Nội dung file:');
-    console.log('----------------------------------------');
-    console.log(content.trimEnd());
-    console.log('----------------------------------------');
-    console.log(`=> Số dòng trong file: ${linesCount} dòng.\n`);
-  } catch (error) {
-    console.error('Lỗi khi đọc file:', error);
+    const data = await fs.promises.readFile(filePath, 'utf-8');
+    const lines = data.split(/\r?\n/).length;
+    console.log(`=> File "${filePath}" có tổng cộng: ${lines} dòng.`);
+  } catch (error: any) {
+    console.error('Lỗi đọc file:', error.message);
   }
-
-  // Phần 2: So sánh chạy sleep tuần tự vs song song
-  console.log('2. So sánh thời gian thực thi của hàm sleep(ms):');
-  const sleepDuration = 200; // Mỗi lần sleep 200ms
-
-  const seqTime = await runSequential(sleepDuration);
-  const parTime = await runParallel(sleepDuration);
-
-  console.log('--- KẾT QUẢ SO SÁNH ---');
-  console.log(`- Thời gian tuần tự (3 x ${sleepDuration}ms): ${seqTime} ms (xấp xỉ ${sleepDuration * 3} ms)`);
-  console.log(`- Thời gian song song (Promise.all):       ${parTime} ms (xấp xỉ ${sleepDuration} ms)`);
-  console.log(`=> Chạy song song nhanh hơn xấp xỉ ${(seqTime / parTime).toFixed(2)} lần nhờ cơ chế Non-blocking I/O & Event Loop của Node.js!`);
 }
 
-if (require.main === module) {
-  main().catch((err) => {
-    console.error('Lỗi:', err);
-    process.exit(1);
-  });
+// 2. Viết hàm sleep(ms) trả về Promise
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+// 3. So sánh chạy 3 lần tuần tự vs song song bằng Promise.all
+export async function compareSequentialAndParallel(): Promise<void> {
+  console.log('\n--- SO SÁNH THỜI GIAN CHẠY TUẦN TỰ VS SONG SONG ---');
+
+  // a) Gọi 3 lần tuần tự: sleep(300), sleep(500), sleep(200)
+  console.time('1. Chạy TUẦN TỰ');
+  await sleep(300);
+  await sleep(500);
+  await sleep(200);
+  console.timeEnd('1. Chạy TUẦN TỰ'); // Dự kiến ~ 1000ms (300 + 500 + 200)
+
+  // b) Gọi 3 lần song song bằng Promise.all: sleep(300), sleep(500), sleep(200)
+  console.time('2. Chạy SONG SONG (Promise.all)');
+  await Promise.all([sleep(300), sleep(500), sleep(200)]);
+  console.timeEnd('2. Chạy SONG SONG (Promise.all)'); // Dự kiến ~ 500ms (max của 3 task)
+}
+
+// =====================================================================
+// CHẠY THỬ NGHIỆM
+// =====================================================================
+async function main() {
+  // Tạo nhanh file text mẫu 'demo.txt' với 5 dòng để kiểm tra
+  const sampleFilePath = 'demo.txt';
+  await fs.promises.writeFile(
+    sampleFilePath,
+    'Dòng 1: Dự án Cloud Computing - File Sharing\nDòng 2: Bài tập 3.2\nDòng 3: Đọc file bất đồng bộ\nDòng 4: Promise.all\nDòng 5: Kết thúc file mẫu',
+  );
+
+  // 1. Thực hiện đọc file và in số dòng
+  console.log('--- 1. ĐỌC FILE VÀ IN SỐ DÒNG ---');
+  await readTextFileAndPrintLines(sampleFilePath);
+
+  // 2. So sánh tuần tự và song song
+  await compareSequentialAndParallel();
+
+  // Dọn dẹp file demo sau khi test
+  await fs.promises.unlink(sampleFilePath).catch(() => {});
+}
+
+main();

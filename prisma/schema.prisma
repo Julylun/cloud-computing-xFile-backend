@@ -1,0 +1,240 @@
+// Prisma schema cho Sheets — bám theo doc/Database Design.md
+// Provider: PostgreSQL (managed, dùng chung qua internet)
+// Prisma ORM 7: connection URL khai báo ở prisma7.config.ts, không đặt trong schema.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────────────────────────────────────────
+// Enum dùng chung (mục 4 — Kiểu enum dùng chung)
+// ─────────────────────────────────────────────────────────────
+
+/// C3 — gói tài khoản premium / non-premium
+enum UserPlan {
+  free
+  premium
+}
+
+/// C1 — chế độ bảo mật của link
+enum LinkAccessMode {
+  public
+  private
+  mail
+  team
+  password
+}
+
+/// C2, C4 — trạng thái vòng đời link
+enum LinkStatus {
+  active
+  disabled
+  deleted
+}
+
+/// C5 — cách link hết hạn
+enum ExpiryMode {
+  none
+  time
+  access_count
+}
+
+/// D6 — vai trò thành viên team
+enum TeamRole {
+  owner
+  admin
+  member
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.1 users — Tài khoản (A1, A3, A4, C3)
+// ─────────────────────────────────────────────────────────────
+
+model User {
+  id                 Int       @id @default(autoincrement())
+  email              String    @unique @db.Citext
+  username           String    @unique @db.Citext
+  password_hash      String
+  display_name       String
+  plan               UserPlan  @default(free)
+  storage_used_bytes BigInt    @default(0)
+  deleted_at         DateTime? @db.Timestamptz(6)
+  created_at         DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime  @updatedAt @db.Timestamptz(6)
+
+  auth_tokens           AuthToken[]
+  password_reset_tokens PasswordResetToken[]
+  team_members          TeamMember[]
+  owned_teams           Team[]               @relation("TeamOwner")
+  files                 File[]
+  links                 Link[]
+
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.2 auth_tokens — Token đăng nhập (JWT, chỉ lưu hash)
+// ─────────────────────────────────────────────────────────────
+
+model AuthToken {
+  id         Int       @id @default(autoincrement())
+  user_id    Int
+  token_hash String    @unique
+  expires_at DateTime  @db.Timestamptz(6)
+  revoked_at DateTime? @db.Timestamptz(6)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@map("auth_tokens")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.3 password_reset_tokens — Quên tài khoản (A2)
+// ─────────────────────────────────────────────────────────────
+
+model PasswordResetToken {
+  id         Int       @id @default(autoincrement())
+  user_id    Int
+  token_hash String    @unique
+  expires_at DateTime  @db.Timestamptz(6)
+  used_at    DateTime? @db.Timestamptz(6)
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("password_reset_tokens")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.4 teams — Nhóm (D1, D2)
+// ─────────────────────────────────────────────────────────────
+
+model Team {
+  id         Int       @id @default(autoincrement())
+  name       String
+  owner_id   Int
+  deleted_at DateTime? @db.Timestamptz(6)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at DateTime  @updatedAt @db.Timestamptz(6)
+
+  owner        User         @relation("TeamOwner", fields: [owner_id], references: [id])
+  team_members TeamMember[]
+  files        File[]
+  links        Link[]
+
+  @@map("teams")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.5 team_members — Thành viên & vai trò (D3, D6)
+// ─────────────────────────────────────────────────────────────
+
+model TeamMember {
+  id        Int      @id @default(autoincrement())
+  team_id   Int
+  user_id   Int
+  role      TeamRole @default(member)
+  joined_at DateTime @default(now()) @db.Timestamptz(6)
+
+  team Team @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([team_id, user_id])
+  @@index([team_id])
+  @@index([user_id])
+  @@map("team_members")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.6 files — Metadata file (DB không lưu blob)
+// ─────────────────────────────────────────────────────────────
+
+model File {
+  id            Int       @id @default(autoincrement())
+  owner_id      Int? // NULL = file của Guest (B2)
+  team_id       Int? // file thuộc team (D4)
+  original_name String
+  size_bytes    BigInt
+  mime_type     String
+  storage_key   String    @unique // trỏ tới object storage
+  deleted_at    DateTime? @db.Timestamptz(6)
+  created_at    DateTime  @default(now()) @db.Timestamptz(6)
+
+  owner      User?      @relation(fields: [owner_id], references: [id])
+  team       Team?      @relation(fields: [team_id], references: [id])
+  link_files LinkFile[]
+
+  @@index([owner_id])
+  @@index([team_id])
+  @@map("files")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.7 links — Link chia sẻ (B1, B2, C1–C6, D4, D5)
+// ─────────────────────────────────────────────────────────────
+
+model Link {
+  id               Int            @id @default(autoincrement())
+  owner_id         Int? // NULL = Guest (B2)
+  team_id          Int? // link trong team (D4, D5)
+  slug             String         @unique
+  title            String?
+  access_mode      LinkAccessMode
+  password_hash    String? // khi access_mode = 'password' (C1)
+  status           LinkStatus     @default(active)
+  expiry_mode      ExpiryMode     @default(none)
+  expires_at       DateTime?      @db.Timestamptz(6) // khi expiry_mode = 'time'
+  max_access_count Int? // khi expiry_mode = 'access_count'
+  access_count     Int            @default(0)
+  download_count   Int            @default(0)
+  created_at       DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime       @updatedAt @db.Timestamptz(6)
+
+  owner                User?                @relation(fields: [owner_id], references: [id])
+  team                 Team?                @relation(fields: [team_id], references: [id])
+  link_files           LinkFile[]
+  link_email_allowlist LinkEmailAllowlist[]
+
+  @@index([owner_id])
+  @@index([team_id])
+  @@index([status])
+  @@index([expires_at])
+  @@map("links")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.8 link_files — Link ↔ File (n-n)
+// ─────────────────────────────────────────────────────────────
+
+model LinkFile {
+  link_id Int
+  file_id Int
+
+  link Link @relation(fields: [link_id], references: [id], onDelete: Cascade)
+  file File @relation(fields: [file_id], references: [id], onDelete: Cascade)
+
+  @@id([link_id, file_id])
+  @@index([file_id])
+  @@map("link_files")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 5.9 link_email_allowlist — Chế độ 'mail' (C1)
+// ─────────────────────────────────────────────────────────────
+
+model LinkEmailAllowlist {
+  id      Int    @id @default(autoincrement())
+  link_id Int
+  email   String @db.Citext
+
+  link Link @relation(fields: [link_id], references: [id], onDelete: Cascade)
+
+  @@unique([link_id, email])
+  @@map("link_email_allowlist")
+}
