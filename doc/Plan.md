@@ -49,7 +49,7 @@ Hệ thống có 2 nhóm người dùng:
 | --- | --- | --- | --- |
 | C1 | Chỉnh bảo mật | Public / Private / Mail / Team / Password | P1 |
 | C2 | Xóa link | Xóa link không còn dùng | P1 |
-| C3 | Chỉnh đường dẫn | Custom slug: `link.com/<user>/<mã-link>` — tách **premium / non-premium** | P2 |
+| C3 | Chỉnh đường dẫn | Custom slug: `link.com/<user>/<mã-link>` — mọi user đã đăng nhập | P2 |
 | C4 | Tạm thời vô hiệu hóa | Tắt link tạm thời nhưng không xóa | P2 |
 | C5 | Hết hạn link | Hết hạn **theo thời gian** hoặc **theo số lượt truy cập / download** | P2 |
 | C6 | Gia hạn link | Kéo dài vòng đời link | P2 |
@@ -86,7 +86,7 @@ Mục tiêu: một user có thể tạo tài khoản, upload và chia sẻ link 
 
 Mục tiêu: quản lý vòng đời link linh hoạt và cộng tác theo nhóm.
 
-1. **C3** — Chỉnh đường dẫn (custom slug, premium/non-premium).
+1. **C3** — Chỉnh đường dẫn (custom slug).
 2. **C4–C6** — Vô hiệu hóa tạm thời, hết hạn link, gia hạn link.
 3. **D1–D3** — Tạo team, đổi tên, thêm/xóa thành viên.
 4. **D4–D6** — Quản lý link trong team, share link team (hết hạn + QR), team role.
@@ -102,7 +102,7 @@ Mục tiêu: quản lý vòng đời link linh hoạt và cộng tác theo nhóm
 
 - **D4** phụ thuộc vào Module C (quản lý link) — nên làm Module C xong trước.
 - **B2 (Guest)** cần cơ chế chống lạm dụng (giới hạn 1 ngày + 200MB) trước khi mở công khai.
-- **C3 (premium/non-premium)** kéo theo nhu cầu phân biệt gói tài khoản → cần chốt sớm mô hình gói.
+- **C3 (custom slug)** dùng `users.username` làm phần đường dẫn → đổi username sẽ làm gãy link cũ, cần chốt có cho đổi username hay không.
 - **D6 (team role)** là phần nặng nhất của Module D → ưu tiên cắt giảm nếu thiếu thời gian (xem ghi chú D6).
 
 ## 7. Ngoài phạm vi (P3 — chưa triển khai)
