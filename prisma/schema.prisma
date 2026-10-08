@@ -15,18 +15,10 @@ datasource db {
 // Enum dùng chung (mục 4 — Kiểu enum dùng chung)
 // ─────────────────────────────────────────────────────────────
 
-/// C3 — gói tài khoản premium / non-premium
-enum UserPlan {
-  free
-  premium
-}
-
 /// C1 — chế độ bảo mật của link
 enum LinkAccessMode {
   public
   private
-  mail
-  team
   password
 }
 
@@ -61,7 +53,6 @@ model User {
   username           String    @unique @db.Citext
   password_hash      String
   display_name       String
-  plan               UserPlan  @default(free)
   storage_used_bytes BigInt    @default(0)
   deleted_at         DateTime? @db.Timestamptz(6)
   created_at         DateTime  @default(now()) @db.Timestamptz(6)
@@ -72,7 +63,8 @@ model User {
   team_members          TeamMember[]
   owned_teams           Team[]               @relation("TeamOwner")
   files                 File[]
-  links                 Link[]
+  status     UserStatus @default(pending)
+  email_verifications EmailVerification[]
 
   @@map("users")
 }
@@ -125,8 +117,7 @@ model Team {
 
   owner        User         @relation("TeamOwner", fields: [owner_id], references: [id])
   team_members TeamMember[]
-  files        File[]
-  links        Link[]
+  link_teams   LinkTeam[]
 
   @@map("teams")
 }
@@ -158,20 +149,17 @@ model TeamMember {
 model File {
   id            Int       @id @default(autoincrement())
   owner_id      Int? // NULL = file của Guest (B2)
-  team_id       Int? // file thuộc team (D4)
   original_name String
   size_bytes    BigInt
   mime_type     String
-  storage_key   String    @unique // trỏ tới object storage
+  storage_key   String    @unique // <owner|guest>/<uuid>/<tên-đã-sanitize> (mục 5.6)
   deleted_at    DateTime? @db.Timestamptz(6)
   created_at    DateTime  @default(now()) @db.Timestamptz(6)
 
   owner      User?      @relation(fields: [owner_id], references: [id])
-  team       Team?      @relation(fields: [team_id], references: [id])
-  link_files LinkFile[]
+  links      Link[]
 
   @@index([owner_id])
-  @@index([team_id])
   @@map("files")
 }
 
@@ -181,51 +169,48 @@ model File {
 
 model Link {
   id               Int            @id @default(autoincrement())
-  owner_id         Int? // NULL = Guest (B2)
-  team_id          Int? // link trong team (D4, D5)
+  file_id          Int // 1 link = 1 file; chủ link suy qua files.owner_id
   slug             String         @unique
   title            String?
   access_mode      LinkAccessMode
-  password_hash    String? // khi access_mode = 'password' (C1)
+  password_hash    String?
   status           LinkStatus     @default(active)
   expiry_mode      ExpiryMode     @default(none)
-  expires_at       DateTime?      @db.Timestamptz(6) // khi expiry_mode = 'time'
-  max_access_count Int? // khi expiry_mode = 'access_count'
+  expires_at       DateTime?      @db.Timestamptz(6)
+  max_access_count Int?
   access_count     Int            @default(0)
   download_count   Int            @default(0)
   created_at       DateTime       @default(now()) @db.Timestamptz(6)
   updated_at       DateTime       @updatedAt @db.Timestamptz(6)
 
-  owner                User?                @relation(fields: [owner_id], references: [id])
-  team                 Team?                @relation(fields: [team_id], references: [id])
-  link_files           LinkFile[]
+  file                 File                 @relation(fields: [file_id], references: [id], onDelete: Cascade)
+  link_teams           LinkTeam[]
   link_email_allowlist LinkEmailAllowlist[]
 
-  @@index([owner_id])
-  @@index([team_id])
+  @@index([file_id])
   @@index([status])
   @@index([expires_at])
   @@map("links")
 }
 
 // ─────────────────────────────────────────────────────────────
-// 5.8 link_files — Link ↔ File (n-n)
+// 5.8 link_teams — Link ↔ Team (n-n)
 // ─────────────────────────────────────────────────────────────
 
-model LinkFile {
+model LinkTeam {
   link_id Int
-  file_id Int
+  team_id Int
 
   link Link @relation(fields: [link_id], references: [id], onDelete: Cascade)
-  file File @relation(fields: [file_id], references: [id], onDelete: Cascade)
+  team Team @relation(fields: [team_id], references: [id], onDelete: Cascade)
 
-  @@id([link_id, file_id])
-  @@index([file_id])
-  @@map("link_files")
+  @@id([link_id, team_id])
+  @@index([team_id])
+  @@map("link_teams")
 }
 
 // ─────────────────────────────────────────────────────────────
-// 5.9 link_email_allowlist — Chế độ 'mail' (C1)
+// 5.9 link_email_allowlist — Allowlist email ngoài team (C1)
 // ─────────────────────────────────────────────────────────────
 
 model LinkEmailAllowlist {
@@ -237,4 +222,27 @@ model LinkEmailAllowlist {
 
   @@unique([link_id, email])
   @@map("link_email_allowlist")
+}
+
+model EmailVerification {
+  id           Int       @id @default(autoincrement())
+  user_id      Int
+  verify_token String    @unique
+  otp          String
+  ip_address   String?
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+  expires_at   DateTime  @db.Timestamptz(6)
+  used_at      DateTime? @db.Timestamptz(6)
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@index([verify_token])
+  @@map("email_verifications")
+}
+
+enum UserStatus {
+  pending
+  active
+  banned
 }
