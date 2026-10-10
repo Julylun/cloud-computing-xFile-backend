@@ -2,6 +2,13 @@ import { Module } from "@nestjs/common";
 import { AuthController } from "./auth.controller.js";
 import { AuthService } from "./auth.service.js";
 import { MailerModule } from '@nestjs-modules/mailer';
+import { JwtModule, JwtSecretRequestType } from '@nestjs/jwt';
+
+const jwtSecret = process.env.JWT_SECRET;
+
+if (!jwtSecret) {
+    throw new Error('JWT_SECRET chưa được cấu hình');
+}
 
 @Module({
     imports: [
@@ -19,6 +26,12 @@ import { MailerModule } from '@nestjs-modules/mailer';
                 from: process.env.MAIL_FROM,
             },
         }),
+        JwtModule.register({
+            secret: jwtSecret,
+            signOptions: {
+                expiresIn: '1h',
+            }
+        })
     ],
     controllers: [AuthController],
     providers: [AuthService],

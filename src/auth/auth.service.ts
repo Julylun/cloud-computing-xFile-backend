@@ -2,6 +2,8 @@ import {
     BadRequestException,
     ConflictException,
     Injectable,
+    ForbiddenException,
+    UnauthorizedException
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RegisterDto } from './dto/register.dto.js';
@@ -10,9 +12,13 @@ import { VerifyOtpDto } from './dto/verify-otp.dto.js';
 import bcrypt from 'bcryptjs';
 import * as crypto from 'node:crypto';
 import { MailerService } from '@nestjs-modules/mailer';
+import { JwtService } from '@nestjs/jwt';
+import { LoginDto } from './dto/login.dto.js';
+import { LoginResponseDto } from './dto/login-response.dto.js';
 
 const SALT_ROUND = 10;
 const OTP_TTL_MS = 15 * 60 * 1000; // OTP sống 15 phút
+const JWT_TTL_MS = 60 * 60 * 1000;
 
 @Injectable()
 export class AuthService {
@@ -20,6 +26,7 @@ export class AuthService {
     constructor(
         private prisma: PrismaService,
         private mailer: MailerService,
+        private jwt: JwtService,
     ) { }
 
     async register(dto: RegisterDto): Promise<RegisterResponseDto> {
@@ -78,7 +85,7 @@ export class AuthService {
                 email: true,
             },
         });
-        
+
         if (!user) {
             throw new BadRequestException(
                 'Mã OTP không đúng hoặc đã hết hạn',
@@ -105,7 +112,7 @@ export class AuthService {
         // Nếu ko láy được, khả năng otp hết hạn rồi đó
         if (!record) {
             throw new BadRequestException(
-            'Mã OTP không đúng hoặc đã hết hạn',
+                'Mã OTP không đúng hoặc đã hết hạn',
             );
         }
 
@@ -157,5 +164,87 @@ export class AuthService {
                 <p>Nếu bạn không đăng ký tài khoản, hãy bỏ qua email này.</p>
             `,
         });
+    }
+
+    async login(dto: LoginDto): Promise<LoginResponseDto> {
+
+        // tìm user theo email
+        const user = await this.prisma.user.findUnique({
+            where: {
+                email: dto.email,
+            },
+            select: {
+                id: true,
+                email: true,
+                username: true,
+                display_name: true,
+                password_hash: true,
+                status: true,
+            },
+        });
+
+        if (!user) {
+            throw new UnauthorizedException(
+                'Email hoặc mật khẩu không đúng',
+            );
+        }
+
+        // check password từ req với password_hash trong db
+        const passwordCorrect = await bcrypt.compare(
+            dto.password,
+            user.password_hash,
+        );
+
+        // nếu ko khớp với password_hash trong db thì trả về lỗi
+        if (!passwordCorrect) {
+            throw new UnauthorizedException(
+                'Email hoặc mật khẩu không đúng',
+            );
+        }
+
+        // Nếu người dùng chưa xác thực email thì trả về lỗi
+        if (user.status === 'pending') {
+            throw new ForbiddenException(
+                'Tài khoản chưa xác thực email',
+            );
+        }
+
+        // nếu người dùng bị ban thì lo mà chịu
+        if (user.status === 'banned') {
+            throw new ForbiddenException(
+                'Tài khoản đã bị khóa',
+            );
+        }
+
+        // tạo access_token với 2 claim là userid và email
+        const access_token = await this.jwt.signAsync({
+            sub: user.id,
+            email: user.email,
+        });
+
+        // băm cái access_token vừa mới tạo
+        const token_hash = crypto
+            .createHash('sha256')
+            .update(access_token)
+            .digest('hex');
+
+        // lưu hash token vào db, sống được 15 phút
+        await this.prisma.authToken.create({
+            data: {
+                user_id: user.id,
+                token_hash,
+                expires_at: new Date(Date.now() + JWT_TTL_MS),
+            },
+        });
+
+        return {
+            access_token,
+            user: {
+                id: user.id,
+                email: user.email,
+                username: user.username,
+                display_name: user.display_name,
+            },
+        };
     }
 }
