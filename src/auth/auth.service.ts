@@ -228,7 +228,7 @@ export class AuthService {
             .update(access_token)
             .digest('hex');
 
-        // lưu hash token vào db, sống được 15 phút
+        // Lưu hash token vào database, sống trong 1 giờ
         await this.prisma.authToken.create({
             data: {
                 user_id: user.id,
