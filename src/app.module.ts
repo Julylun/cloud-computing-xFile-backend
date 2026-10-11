@@ -6,10 +6,18 @@ import { AuthModule } from './auth/auth.module.js';
 import { HealthModule } from './health/health.module.js';
 import { TodosModule } from './todos/todos.module.js';
 
-
 @Module({
-  imports: [PrismaModule, AuthModule, HealthModule, TodosModule],
-  controllers: [AppController],
-  providers: [AppService],
+  imports: [
+    PrismaModule, 
+    AuthModule, 
+    HealthModule, 
+    TodosModule,
+  ],
+  controllers: [
+    AppController
+  ],
+  providers: [
+    AppService
+  ],
 })
 export class AppModule {}
