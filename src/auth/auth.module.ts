@@ -2,7 +2,8 @@ import { Module } from "@nestjs/common";
 import { AuthController } from "./auth.controller.js";
 import { AuthService } from "./auth.service.js";
 import { MailerModule } from '@nestjs-modules/mailer';
-import { JwtModule, JwtSecretRequestType } from '@nestjs/jwt';
+import { JwtModule } from '@nestjs/jwt';
+import { JwtAuthGuard } from "./jwt-auth.guard.js";
 
 const jwtSecret = process.env.JWT_SECRET;
 
@@ -34,6 +35,9 @@ if (!jwtSecret) {
         })
     ],
     controllers: [AuthController],
-    providers: [AuthService],
+    providers: [
+        AuthService,
+        JwtAuthGuard,
+    ],
 })
 export class AuthModule {}

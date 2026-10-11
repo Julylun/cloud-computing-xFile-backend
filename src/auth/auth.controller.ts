@@ -3,17 +3,21 @@ import {
   Body,
   Controller,
   Cookies,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
+  Req,
   Res,
+  UseGuards,
 } from '@nestjs/common';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { AuthService } from './auth.service.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
 import { LoginDto } from './dto/login.dto.js';
+import { type AuthenticatedRequest, JwtAuthGuard } from './jwt-auth.guard.js';
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -114,5 +118,25 @@ export class AuthController {
 	})
 	login(@Body() dto: LoginDto) {
 		return this.authService.login(dto);
+	}
+
+	@Get('me')
+	@UseGuards(JwtAuthGuard)
+	@ApiBearerAuth('JWT-auth')
+	@ApiOperation({
+	summary: 'Lấy thông tin tài khoản hiện tại',
+	description:
+		'Kiểm tra JWT trong Authorization header và trả về thông tin người dùng đang đăng nhập.',
+	})
+	@ApiResponse({
+	status: 200,
+	description: 'Lấy thông tin tài khoản thành công',
+	})
+	@ApiResponse({
+	status: 401,
+	description: 'Access token bị thiếu, không hợp lệ hoặc đã hết hạn',
+	})
+	getMe(@Req() request: AuthenticatedRequest) {
+	return request.user;
 	}
 }
