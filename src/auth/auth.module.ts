@@ -39,5 +39,10 @@ if (!jwtSecret) {
         AuthService,
         JwtAuthGuard,
     ],
+    exports: [
+        AuthService,
+        JwtAuthGuard,
+        JwtModule,
+    ],
 })
 export class AuthModule {}
