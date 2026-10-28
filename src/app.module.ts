@@ -8,6 +8,7 @@ import { TodosModule } from './todos/todos.module.js';
 import { UsersModule } from './users/users.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { LinksModule } from './links/links.module.js';
+import { FilesModule } from './files/files.module.js';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { LinksModule } from './links/links.module.js';
     TodosModule,
     UsersModule,
     LinksModule,
+    FilesModule,
   ],
   controllers: [
     AppController

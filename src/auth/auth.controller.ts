@@ -1,15 +1,15 @@
 import {
-  BadRequestException,
-  Body,
-  Controller,
-  Cookies,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Post,
-  Req,
-  Res,
-  UseGuards,
+	BadRequestException,
+	Body,
+	Controller,
+	Cookies,
+	Get,
+	HttpCode,
+	HttpStatus,
+	Post,
+	Req,
+	Res,
+	UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
@@ -29,7 +29,7 @@ export class AuthController {
 	@ApiOperation({
 		summary: 'Đăng ký tài khoản',
 		description:
-		'Tạo tài khoản ở trạng thái pending, gửi mã OTP qua email và lưu email vào cookie xác thực trong 15 phút.',
+			'Tạo tài khoản ở trạng thái pending, gửi mã OTP qua email và lưu email vào cookie xác thực trong 15 phút.',
 	})
 	@ApiResponse({ status: 201, description: 'Đăng ký và gửi OTP thành công' })
 	@ApiResponse({ status: 400, description: 'Dữ liệu đăng ký không hợp lệ' })
@@ -46,11 +46,11 @@ export class AuthController {
 
 		// tạo cookie verify_email với value là email của user đăng kí
 		response.cookie('verify_email', user.email, {
-		httpOnly: true,
-		sameSite: 'lax',
-		secure: process.env.NODE_ENV === 'production',
-		maxAge: 15 * 60 * 1000,
-		path: '/',
+			httpOnly: true,
+			sameSite: 'lax',
+			secure: process.env.NODE_ENV === 'production',
+			maxAge: 15 * 60 * 1000,
+			path: '/',
 		});
 
 		return user;
@@ -61,7 +61,7 @@ export class AuthController {
 	@ApiOperation({
 		summary: 'Xác thực OTP',
 		description:
-		'Lấy email từ cookie verify_email, kiểm tra OTP còn hạn và kích hoạt tài khoản nếu mã hợp lệ.',
+			'Lấy email từ cookie verify_email, kiểm tra OTP còn hạn và kích hoạt tài khoản nếu mã hợp lệ.',
 	})
 	@ApiResponse({
 		status: 200,
@@ -78,9 +78,9 @@ export class AuthController {
 	) {
 		// nếu email không có trong cookie -> hết phiên đăng kí
 		if (!email) {
-		throw new BadRequestException(
-			'Phiên xác thực đã hết hạn, vui lòng đăng kí lại',
-		);
+			throw new BadRequestException(
+				'Phiên xác thực đã hết hạn, vui lòng đăng kí lại',
+			);
 		}
 
 		// xác minh otp của user gửi lên
@@ -88,10 +88,10 @@ export class AuthController {
 
 		// luôn luôn xóa cookie sau khi xác minh xong
 		response.clearCookie('verify_email', {
-		httpOnly: true,
-		sameSite: 'lax',
-		secure: process.env.NODE_ENV === 'production',
-		path: '/',
+			httpOnly: true,
+			sameSite: 'lax',
+			secure: process.env.NODE_ENV === 'production',
+			path: '/',
 		});
 
 		return result;
@@ -102,7 +102,7 @@ export class AuthController {
 	@ApiOperation({
 		summary: 'Đăng nhập',
 		description:
-		'Kiểm tra email và mật khẩu, sau đó cấp JWT cho tài khoản đã xác thực.',
+			'Kiểm tra email và mật khẩu, sau đó cấp JWT cho tài khoản đã xác thực.',
 	})
 	@ApiResponse({
 		status: 200,
@@ -124,19 +124,19 @@ export class AuthController {
 	@UseGuards(JwtAuthGuard)
 	@ApiBearerAuth('JWT-auth')
 	@ApiOperation({
-	summary: 'Lấy thông tin tài khoản hiện tại',
-	description:
-		'Kiểm tra JWT trong Authorization header và trả về thông tin người dùng đang đăng nhập.',
+		summary: 'Lấy thông tin tài khoản hiện tại',
+		description:
+			'Kiểm tra JWT trong Authorization header và trả về thông tin người dùng đang đăng nhập.',
 	})
 	@ApiResponse({
-	status: 200,
-	description: 'Lấy thông tin tài khoản thành công',
+		status: 200,
+		description: 'Lấy thông tin tài khoản thành công',
 	})
 	@ApiResponse({
-	status: 401,
-	description: 'Access token bị thiếu, không hợp lệ hoặc đã hết hạn',
+		status: 401,
+		description: 'Access token bị thiếu, không hợp lệ hoặc đã hết hạn',
 	})
 	getMe(@Req() request: AuthenticatedRequest) {
-	return request.user;
+		return request.user;
 	}
 }
