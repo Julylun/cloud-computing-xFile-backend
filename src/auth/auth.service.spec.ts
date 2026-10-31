@@ -18,7 +18,7 @@ function fakePrisma(user: unknown, record: unknown) {
 describe('AuthService.verifyOtp', () => {
   it('kích hoạt user khi OTP đúng và còn hạn', async () => {
     const { prisma, userUpdate } = fakePrisma({ id: 7, email: 'a@b.c' }, { id: 99 });
-    const service = new AuthService(prisma as never);
+    const service = new AuthService(prisma as never, {} as never, {} as never);
 
     const result = await service.verifyOtp('a@b.c', { otp: '123456' });
 
@@ -32,7 +32,7 @@ describe('AuthService.verifyOtp', () => {
 
   it('chỉ nhận OTP chưa dùng và chưa hết hạn', async () => {
     const { prisma, findOtp } = fakePrisma({ id: 7, email: 'a@b.c' }, { id: 99 });
-    const service = new AuthService(prisma as never);
+    const service = new AuthService(prisma as never, {} as never, {} as never);
 
     await service.verifyOtp('a@b.c', { otp: '123456' });
 
@@ -43,7 +43,7 @@ describe('AuthService.verifyOtp', () => {
 
   it('từ chối OTP sai hoặc đã hết hạn', async () => {
     const { prisma, userUpdate } = fakePrisma({ id: 7, email: 'a@b.c' }, null);
-    const service = new AuthService(prisma as never);
+    const service = new AuthService(prisma as never, {} as never, {} as never);
 
     await expect(service.verifyOtp('a@b.c', { otp: '000000' })).rejects.toBeInstanceOf(
       BadRequestException,
@@ -53,7 +53,7 @@ describe('AuthService.verifyOtp', () => {
 
   it('từ chối email không tồn tại', async () => {
     const { prisma, findOtp } = fakePrisma(null, null);
-    const service = new AuthService(prisma as never);
+    const service = new AuthService(prisma as never, {} as never, {} as never);
 
     await expect(service.verifyOtp('x@y.z', { otp: '123456' })).rejects.toBeInstanceOf(
       BadRequestException,

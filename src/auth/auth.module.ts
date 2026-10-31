@@ -4,6 +4,7 @@ import { AuthService } from "./auth.service.js";
 import { MailerModule } from '@nestjs-modules/mailer';
 import { JwtModule } from '@nestjs/jwt';
 import { JwtAuthGuard } from "./jwt-auth.guard.js";
+import { OptionalJwtAuthGuard } from "./optional-jwt-auth.guard.js";
 
 const jwtSecret = process.env.JWT_SECRET;
 
@@ -38,7 +39,13 @@ if (!jwtSecret) {
     providers: [
         AuthService,
         JwtAuthGuard,
+        OptionalJwtAuthGuard,
     ],
-    exports: [JwtAuthGuard, JwtModule],
+    exports: [
+        AuthService,
+        JwtAuthGuard,
+        OptionalJwtAuthGuard,
+        JwtModule,
+    ],
 })
 export class AuthModule {}

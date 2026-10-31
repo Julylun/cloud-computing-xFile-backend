@@ -1,0 +1,712 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+  PayloadTooLargeException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import * as crypto from 'node:crypto';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { StorageService } from '../storage/storage.service.js';
+import { CreateLinkDto } from './dto/create-link.dto.js';
+import { GuestLinkResponseDto } from './dto/guest-link-response.dto.js';
+import { LinkResponseDto } from './dto/link-response.dto.js';
+import { ExpiryMode, LinkAccessMode, LinkStatus } from '../generated/prisma/enums.js';
+import type { AuthenticatedUser } from '../auth/jwt-auth.guard.js';
+
+const SALT_ROUND = 10;
+const MAX_GUEST_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50MB (B2 - Guest)
+
+@Injectable()
+export class LinksService {
+  private readonly logger = new Logger(LinksService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storageService: StorageService,
+  ) {}
+
+  /**
+   * Tạo link chia sẻ từ một file đã được upload trước đó (Mô hình 1 File - N Links)
+   * Link Format: <userId>/files/<custom-link>
+   */
+  async createLink(
+    userId: number,
+    dto: CreateLinkDto,
+  ): Promise<LinkResponseDto> {
+    if (!dto.file_id) {
+      throw new BadRequestException('Vui lòng chỉ định file_id của file đã upload');
+    }
+
+    // 1. Kiểm tra file có tồn tại và thuộc sở hữu của người dùng đang đăng nhập không
+    const file = await this.prisma.file.findFirst({
+      where: {
+        id: dto.file_id,
+        owner_id: userId,
+        deleted_at: null,
+      },
+    });
+
+    if (!file) {
+      throw new NotFoundException(
+        'Không tìm thấy file hoặc bạn không có quyền tạo link cho file này. Vui lòng upload file trước.',
+      );
+    }
+
+    // 2. Xử lý mật khẩu nếu access_mode là password
+    let passwordHash: string | null = null;
+    if (dto.access_mode === LinkAccessMode.password) {
+      if (!dto.password || dto.password.trim().length === 0) {
+        throw new BadRequestException('Vui lòng nhập mật khẩu khi chọn chế độ truy cập password');
+      }
+      passwordHash = await bcrypt.hash(dto.password, SALT_ROUND);
+    }
+
+    // 3. Chuẩn hóa format Slug: <userId>/files/<custom-slug>
+    let slugPart: string;
+    if (dto.custom_slug) {
+      let cleaned = dto.custom_slug.trim();
+      const prefix = `${userId}/files/`;
+      if (cleaned.startsWith(prefix)) {
+        cleaned = cleaned.slice(prefix.length);
+      }
+      slugPart = cleaned;
+    } else {
+      slugPart = await this.generateUniqueSlugPart(userId);
+    }
+
+    const fullSlug = `${userId}/files/${slugPart}`;
+
+    // Kiểm tra slug đã tồn tại chưa
+    const existing = await this.prisma.link.findUnique({
+      where: { slug: fullSlug },
+    });
+    if (existing) {
+      throw new ConflictException(`Link "${fullSlug}" đã tồn tại. Vui lòng chọn custom_slug khác.`);
+    }
+
+    // 4. Xử lý chế độ hết hạn (ExpiryMode) và giới hạn tải tuân thủ nghiêm ngặt ràng buộc DB:
+    // - time: bắt buộc expires_at hợp lệ, max_access_count PHẢI LÀ NULL
+    // - access_count: bắt buộc max_access_count > 0, expires_at PHẢI LÀ NULL
+    // - none: cả expires_at và max_access_count ĐỀU PHẢI LÀ NULL
+    let expiryMode = dto.expiry_mode ?? ExpiryMode.none;
+    let expiresAt: Date | null = null;
+    let maxAccessCount: number | null = null;
+
+    if (expiryMode === ExpiryMode.time) {
+      if (!dto.expires_at) {
+        throw new BadRequestException('Vui lòng chọn thời gian hết hạn (expires_at) khi chọn chế độ time');
+      }
+      expiresAt = new Date(dto.expires_at);
+      if (Number.isNaN(expiresAt.getTime())) {
+        throw new BadRequestException('expires_at phải là định dạng thời gian hợp lệ');
+      }
+      if (expiresAt <= new Date()) {
+        throw new BadRequestException('Thời gian hết hạn expires_at phải ở tương lai');
+      }
+      maxAccessCount = null;
+    } else if (expiryMode === ExpiryMode.access_count) {
+      if (!dto.max_access_count || dto.max_access_count <= 0) {
+        throw new BadRequestException('Vui lòng nhập số lần tải tối đa (max_access_count > 0) khi chọn chế độ access_count');
+      }
+      maxAccessCount = dto.max_access_count;
+      expiresAt = null;
+    } else {
+      // expiryMode === ExpiryMode.none
+      // Nếu client gửi kèm max_access_count hoặc expires_at (ví dụ do form mẫu Swagger):
+      if (dto.max_access_count && !dto.expires_at) {
+        expiryMode = ExpiryMode.access_count;
+        maxAccessCount = dto.max_access_count;
+        expiresAt = null;
+      } else if (dto.expires_at && !dto.max_access_count) {
+        const d = new Date(dto.expires_at);
+        if (!Number.isNaN(d.getTime()) && d > new Date()) {
+          expiryMode = ExpiryMode.time;
+          expiresAt = d;
+          maxAccessCount = null;
+        } else {
+          expiresAt = null;
+          maxAccessCount = null;
+        }
+      } else {
+        expiresAt = null;
+        maxAccessCount = null;
+      }
+    }
+
+    // 5. Lưu Link kèm danh sách nhóm (link_teams) và danh sách email (link_email_allowlist)
+    const createdLink = await this.prisma.$transaction(async (tx) => {
+      return tx.link.create({
+        data: {
+          file_id: file.id,
+          slug: fullSlug,
+          title: dto.title?.trim() || file.original_name,
+          access_mode: dto.access_mode ?? LinkAccessMode.public,
+          password_hash: passwordHash,
+          status: LinkStatus.active,
+          expiry_mode: expiryMode,
+          expires_at: expiresAt,
+          max_access_count: maxAccessCount,
+          link_teams: dto.team_ids?.length
+            ? {
+                create: dto.team_ids.map((teamId) => ({ team_id: teamId })),
+              }
+            : undefined,
+          link_email_allowlist: dto.allowed_emails?.length
+            ? {
+                create: dto.allowed_emails.map((email) => ({
+                  email: email.toLowerCase().trim(),
+                })),
+              }
+            : undefined,
+        },
+        include: {
+          file: true,
+          link_teams: {
+            include: {
+              team: {
+                select: { id: true, name: true },
+              },
+            },
+          },
+          link_email_allowlist: {
+            select: { email: true },
+          },
+        },
+      });
+    });
+
+    return this.mapToResponse(createdLink);
+  }
+
+  /**
+   * B2 — Upload file cho khách vãng lai (Guest): Tối đa 50MB, tự động xóa sau 24h
+   * Format link: guess/files/<uuid>
+   */
+  async createGuestLink(file: Express.Multer.File): Promise<GuestLinkResponseDto> {
+    if (!file) {
+      throw new BadRequestException('Vui lòng chọn file để upload');
+    }
+
+    // 1. Kiểm tra giới hạn 50MB
+    if (file.size > MAX_GUEST_FILE_SIZE_BYTES) {
+      await this.storageService.deleteTempFile(file.path);
+      throw new PayloadTooLargeException(
+        'Dung lượng file cho khách vượt quá giới hạn cho phép (tối đa 50MB)',
+      );
+    }
+
+    // Khắc phục font tiếng Việt (UTF-8)
+    const originalName = this.storageService.fixFilenameEncoding(file.originalname);
+
+    // 2. Chuyển file sang thư mục uploads/guest/<uuid>/<tên-file>
+    let storageKey: string | null = null;
+    try {
+      const moved = await this.storageService.moveTempToStorage(
+        file.path,
+        'guest',
+        originalName,
+      );
+      storageKey = moved.storageKey;
+    } catch (moveError: any) {
+      await this.storageService.deleteTempFile(file.path);
+      this.logger.error(`Lỗi khi lưu trữ file khách: ${moveError?.message}`, moveError?.stack);
+      throw new InternalServerErrorException('Lỗi hệ thống khi lưu trữ file');
+    }
+
+    // 3. Tự sinh link dạng: guess/files/<uuid> có hạn 24 giờ
+    const guestUuid = crypto.randomUUID();
+    const slug = `guess/files/${guestUuid}`;
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 giờ sau
+
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        const dbFile = await tx.file.create({
+          data: {
+            owner_id: null, // Khách không có user account
+            original_name: originalName,
+            size_bytes: BigInt(file.size),
+            mime_type: file.mimetype || 'application/octet-stream',
+            storage_key: storageKey!,
+          },
+        });
+
+        const dbLink = await tx.link.create({
+          data: {
+            file_id: dbFile.id,
+            slug,
+            title: originalName,
+            access_mode: LinkAccessMode.public,
+            status: LinkStatus.active,
+            expiry_mode: ExpiryMode.time,
+            expires_at: expiresAt,
+          },
+          include: {
+            file: true,
+          },
+        });
+
+        return dbLink;
+      });
+
+      return {
+        message: 'Upload file thành công! Bạn có thể copy link chia sẻ dưới đây.',
+        share_path: `/${result.slug}`,
+        slug: result.slug,
+        expires_at: result.expires_at!,
+        expires_in: '24 hours',
+        max_file_size: '50MB',
+        file: {
+          id: result.file.id,
+          original_name: result.file.original_name,
+          size_bytes: result.file.size_bytes.toString(),
+          mime_type: result.file.mime_type,
+          created_at: result.file.created_at,
+        },
+      };
+    } catch (dbError: any) {
+      if (storageKey) {
+        await this.storageService.deleteFile(storageKey);
+      }
+      this.logger.error(`Lỗi khi tạo link khách trong DB: ${dbError?.message}`, dbError?.stack);
+      throw dbError;
+    }
+  }
+
+  /**
+   * Lấy danh sách link do người dùng hiện tại tạo ra
+   */
+  async getMyLinks(userId: number): Promise<LinkResponseDto[]> {
+    const links = await this.prisma.link.findMany({
+      where: {
+        file: {
+          owner_id: userId,
+          deleted_at: null,
+        },
+        status: {
+          not: LinkStatus.deleted,
+        },
+      },
+      include: {
+        file: true,
+        link_teams: {
+          include: {
+            team: {
+              select: { id: true, name: true },
+            },
+          },
+        },
+        link_email_allowlist: {
+          select: { email: true },
+        },
+      },
+      orderBy: {
+        created_at: 'desc',
+      },
+    });
+
+    return links.map((link) => this.mapToResponse(link));
+  }
+
+  /**
+   * Lấy chi tiết link do người dùng sở hữu (theo ID hoặc theo chuỗi slug)
+   */
+  async getMyLinkDetail(
+    userId: number,
+    idOrSlug: string | number,
+  ): Promise<LinkResponseDto> {
+    const isNumericId = typeof idOrSlug === 'number' || /^\d+$/.test(String(idOrSlug).trim());
+    const whereCondition = isNumericId
+      ? { id: Number(idOrSlug) }
+      : { slug: String(idOrSlug).trim() };
+
+    const link = await this.prisma.link.findFirst({
+      where: {
+        ...whereCondition,
+        status: { not: LinkStatus.deleted },
+        file: {
+          owner_id: userId,
+          deleted_at: null,
+        },
+      },
+      include: {
+        file: true,
+        link_teams: {
+          include: {
+            team: {
+              select: { id: true, name: true },
+            },
+          },
+        },
+        link_email_allowlist: {
+          select: { email: true },
+        },
+      },
+    });
+
+    if (!link) {
+      throw new NotFoundException('Không tìm thấy link chia sẻ hoặc link đã bị xóa');
+    }
+
+    return this.mapToResponse(link);
+  }
+
+  /**
+   * Lấy thông tin link công khai theo format: <userId>/files/<slug> hoặc guess/files/<uuid>
+   */
+  async getPublicLink(
+    userIdParam: number | string,
+    slugParam: string,
+    currentUser?: AuthenticatedUser,
+  ): Promise<LinkResponseDto> {
+    const isGuest =
+      String(userIdParam).toLowerCase() === 'guess' ||
+      String(userIdParam).toLowerCase() === 'guest';
+
+    let cleanSlug = slugParam.trim().replace(/^(guess|guest)\/files\//i, '').replace(/^\//, '');
+    if (!isGuest && cleanSlug.startsWith(`${userIdParam}/files/`)) {
+      cleanSlug = cleanSlug.slice(`${userIdParam}/files/`.length);
+    }
+
+    const whereSlugConditions = isGuest
+      ? [
+          { slug: `guess/files/${cleanSlug}` },
+          { slug: `guest/files/${cleanSlug}` },
+        ]
+      : [{ slug: `${userIdParam}/files/${cleanSlug}` }];
+
+    const link = await this.prisma.link.findFirst({
+      where: {
+        OR: whereSlugConditions,
+        status: { not: LinkStatus.deleted },
+        file: { deleted_at: null },
+      },
+      include: {
+        file: true,
+        link_teams: {
+          include: {
+            team: {
+              select: { id: true, name: true },
+            },
+          },
+        },
+        link_email_allowlist: {
+          select: { email: true },
+        },
+      },
+    });
+
+    if (!link) {
+      throw new NotFoundException('Không tìm thấy link chia sẻ');
+    }
+
+    // Kiểm tra điều kiện hết hạn
+    if (link.status === LinkStatus.disabled) {
+      throw new ForbiddenException('Link chia sẻ đã bị vô hiệu hóa');
+    }
+
+    if (link.expires_at && new Date() > new Date(link.expires_at)) {
+      // Nếu là file của khách đã quá 24h, tự động dọn dẹp file và DB
+      if (link.file.owner_id === null) {
+        await this.storageService.deleteFile(link.file.storage_key);
+        await this.prisma.link.delete({ where: { id: link.id } }).catch(() => undefined);
+        await this.prisma.file.delete({ where: { id: link.file_id } }).catch(() => undefined);
+      }
+      throw new ForbiddenException(
+        link.file.owner_id === null
+          ? 'Link chia sẻ của khách đã hết hạn sau 24h và đã bị xóa khỏi hệ thống'
+          : 'Link chia sẻ đã hết hạn sử dụng (giới hạn thời gian tải)',
+      );
+    }
+
+    if (link.max_access_count !== null && link.download_count >= link.max_access_count) {
+      throw new ForbiddenException(
+        `Link chia sẻ đã đạt giới hạn tối đa ${link.max_access_count} lần tải`,
+      );
+    }
+
+    return this.mapToResponse(link);
+  }
+
+  /**
+   * Tải file theo link: kiểm tra điều kiện quyền truy cập (Guest, Nhóm, Email, Mật khẩu, Thời hạn, K lần tải)
+   */
+  async downloadLink(
+    userIdParam: number | string,
+    slugParam: string,
+    currentUser?: AuthenticatedUser,
+    password?: string,
+  ): Promise<{
+    filePath: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: bigint;
+  }> {
+    const isGuest =
+      String(userIdParam).toLowerCase() === 'guess' ||
+      String(userIdParam).toLowerCase() === 'guest';
+
+    let cleanSlug = slugParam.trim().replace(/^(guess|guest)\/files\//i, '').replace(/^\//, '');
+    if (!isGuest && cleanSlug.startsWith(`${userIdParam}/files/`)) {
+      cleanSlug = cleanSlug.slice(`${userIdParam}/files/`.length);
+    }
+
+    const whereSlugConditions = isGuest
+      ? [
+          { slug: `guess/files/${cleanSlug}` },
+          { slug: `guest/files/${cleanSlug}` },
+        ]
+      : [{ slug: `${userIdParam}/files/${cleanSlug}` }];
+
+    const link = await this.prisma.link.findFirst({
+      where: {
+        OR: whereSlugConditions,
+        status: { not: LinkStatus.deleted },
+        file: { deleted_at: null },
+      },
+      include: {
+        file: true,
+        link_teams: true,
+        link_email_allowlist: true,
+      },
+    });
+
+    if (!link) {
+      throw new NotFoundException('Không tìm thấy link chia sẻ');
+    }
+
+    if (link.status === LinkStatus.disabled) {
+      throw new ForbiddenException('Link chia sẻ đã bị vô hiệu hóa');
+    }
+
+    // 1. Kiểm tra giới hạn thời gian (Expires At - đặc biệt là 24h của khách)
+    if (link.expires_at && new Date() > new Date(link.expires_at)) {
+      if (link.file.owner_id === null) {
+        await this.storageService.deleteFile(link.file.storage_key);
+        await this.prisma.link.delete({ where: { id: link.id } }).catch(() => undefined);
+        await this.prisma.file.delete({ where: { id: link.file_id } }).catch(() => undefined);
+      }
+      throw new ForbiddenException(
+        link.file.owner_id === null
+          ? 'Link chia sẻ của khách đã hết hạn tải sau 24h và đã bị xóa khỏi hệ thống'
+          : 'Link chia sẻ đã hết hạn tải (giới hạn thời gian tải)',
+      );
+    }
+
+    // 2. Kiểm tra giới hạn K lần tải (Max Access / Download Count)
+    if (link.max_access_count !== null && link.download_count >= link.max_access_count) {
+      throw new ForbiddenException(
+        `Link chia sẻ đã đạt giới hạn tải tối đa (${link.max_access_count} lần)`,
+      );
+    }
+
+    // 3. Kiểm tra mật khẩu nếu link yêu cầu password
+    if (link.access_mode === LinkAccessMode.password) {
+      if (!password) {
+        throw new UnauthorizedException('Link này yêu cầu mật khẩu để tải file');
+      }
+      const isMatch = await bcrypt.compare(password, link.password_hash ?? '');
+      if (!isMatch) {
+        throw new UnauthorizedException('Mật khẩu tải file không chính xác');
+      }
+    }
+
+    // 4. Kiểm tra phân quyền: Nhóm & Từng người (Team & Email Allowlist) - Chỉ áp dụng cho user link
+    const isOwner = currentUser?.id === link.file.owner_id;
+
+    if (!isOwner && link.file.owner_id !== null) {
+      const hasTeamRestrictions = link.link_teams.length > 0;
+      const hasEmailRestrictions = link.link_email_allowlist.length > 0;
+
+      if (hasTeamRestrictions || hasEmailRestrictions || link.access_mode === LinkAccessMode.private) {
+        if (!currentUser) {
+          throw new UnauthorizedException(
+            'Link này chỉ dành cho nhóm hoặc người được cấp quyền. Vui lòng đăng nhập.',
+          );
+        }
+
+        let isAllowed = false;
+
+        // Kiểm tra quyền theo nhóm (Team)
+        if (hasTeamRestrictions) {
+          const allowedTeamIds = link.link_teams.map((t) => t.team_id);
+          const membership = await this.prisma.teamMember.findFirst({
+            where: {
+              user_id: currentUser.id,
+              team_id: { in: allowedTeamIds },
+            },
+          });
+          if (membership) {
+            isAllowed = true;
+          }
+        }
+
+        // Kiểm tra quyền theo email cá nhân
+        if (!isAllowed && hasEmailRestrictions) {
+          const allowedEmails = link.link_email_allowlist.map((e) => e.email.toLowerCase());
+          if (allowedEmails.includes(currentUser.email.toLowerCase())) {
+            isAllowed = true;
+          }
+        }
+
+        if (!isAllowed) {
+          throw new ForbiddenException(
+            'Bạn không thuộc nhóm hoặc danh sách được cấp quyền tải file từ link này',
+          );
+        }
+      }
+    }
+
+    // 5. Kiểm tra file vật lý trên đĩa
+    const filePath = this.storageService.resolveAbsolutePath(link.file.storage_key);
+    if (!this.storageService.fileExists(link.file.storage_key)) {
+      throw new NotFoundException('File vật lý không còn tồn tại trên máy chủ');
+    }
+
+    // 6. Tăng download_count và access_count
+    await this.prisma.link.update({
+      where: { id: link.id },
+      data: {
+        download_count: { increment: 1 },
+        access_count: { increment: 1 },
+      },
+    });
+
+    return {
+      filePath,
+      originalName: link.file.original_name,
+      mimeType: link.file.mime_type,
+      sizeBytes: link.file.size_bytes,
+    };
+  }
+
+  /**
+   * Xóa một link chia sẻ (Không xóa file vật lý vì mô hình 1 File - N Links)
+   */
+  async deleteLink(
+    userId: number,
+    idOrSlug: string | number,
+  ): Promise<{ message: string }> {
+    const isNumericId = typeof idOrSlug === 'number' || /^\d+$/.test(String(idOrSlug).trim());
+    const whereCondition = isNumericId
+      ? { id: Number(idOrSlug) }
+      : { slug: String(idOrSlug).trim() };
+
+    const link = await this.prisma.link.findFirst({
+      where: {
+        ...whereCondition,
+        file: {
+          owner_id: userId,
+        },
+      },
+    });
+
+    if (!link) {
+      throw new NotFoundException('Không tìm thấy link chia sẻ hoặc link đã bị xóa');
+    }
+
+    // Xóa link trong DB (Prisma cascade sẽ tự xóa link_teams và link_email_allowlist)
+    await this.prisma.link.delete({
+      where: { id: link.id },
+    });
+
+    return { message: 'Đã xóa link chia sẻ thành công' };
+  }
+
+  /**
+   * Dọn dẹp tất cả các file của khách (guest) đã hết hạn quá 24h
+   */
+  async cleanupExpiredGuestFiles(): Promise<number> {
+    const expiredLinks = await this.prisma.link.findMany({
+      where: {
+        file: {
+          owner_id: null,
+        },
+        expires_at: {
+          lt: new Date(),
+        },
+      },
+      include: {
+        file: true,
+      },
+    });
+
+    for (const link of expiredLinks) {
+      try {
+        await this.storageService.deleteFile(link.file.storage_key);
+        await this.prisma.link.delete({ where: { id: link.id } });
+        await this.prisma.file.delete({ where: { id: link.file_id } });
+      } catch (err: any) {
+        this.logger.warn(`Lỗi khi dọn dẹp file guest hết hạn ${link.slug}: ${err?.message}`);
+      }
+    }
+
+    return expiredLinks.length;
+  }
+
+  /**
+   * Sinh chuỗi ngẫu nhiên 8 ký tự cho slug
+   */
+  private async generateUniqueSlugPart(userId: number): Promise<string> {
+    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    const slugLength = 8;
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let slugPart = '';
+      const randomBytes = crypto.randomBytes(slugLength);
+      for (let i = 0; i < slugLength; i++) {
+        slugPart += chars[randomBytes[i] % chars.length];
+      }
+
+      const fullSlug = `${userId}/files/${slugPart}`;
+      const existing = await this.prisma.link.findUnique({
+        where: { slug: fullSlug },
+        select: { id: true },
+      });
+
+      if (!existing) {
+        return slugPart;
+      }
+    }
+
+    return crypto.randomBytes(6).toString('base64url');
+  }
+
+  /**
+   * Map dữ liệu Prisma entity sang Response DTO
+   */
+  private mapToResponse(link: any): LinkResponseDto {
+    return {
+      id: link.id,
+      slug: link.slug,
+      title: link.title,
+      access_mode: link.access_mode,
+      status: link.status,
+      expiry_mode: link.expiry_mode,
+      expires_at: link.expires_at,
+      max_access_count: link.max_access_count,
+      share_path: `/${link.slug}`,
+      access_count: link.access_count,
+      download_count: link.download_count,
+      teams: link.link_teams?.map((lt: any) =>
+        lt.team
+          ? { id: lt.team.id, name: lt.team.name }
+          : { id: lt.team_id, name: '' },
+      ),
+      allowed_emails: link.link_email_allowlist?.map((e: any) => e.email),
+      created_at: link.created_at,
+      file: {
+        id: link.file.id,
+        original_name: link.file.original_name,
+        size_bytes: link.file.size_bytes.toString(),
+        mime_type: link.file.mime_type,
+        created_at: link.file.created_at,
+      },
+    };
+  }
+}

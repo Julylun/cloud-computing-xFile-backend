@@ -63,3 +63,6 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # Uploaded files (demo: lưu file trong thư mục dự án)
 /uploads
+
+# Temporary MS Office files
+~$*

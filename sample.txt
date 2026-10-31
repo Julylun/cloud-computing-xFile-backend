@@ -1,0 +1,5 @@
+Line 1: Xin chào thế giới!
+Line 2: Đây là file văn bản mẫu dùng để kiểm tra Bài tập 3.2.
+Line 3: Node.js xử lý bất đồng bộ không chặn luồng chính.
+Line 4: fs.promises.readFile cho phép đọc file dưới dạng Promise.
+Line 5: Hoàn thành bài tập 3.2 một cách xuất sắc!

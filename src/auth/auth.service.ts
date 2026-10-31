@@ -143,27 +143,34 @@ export class AuthService {
     }
 
     private async sendOtp(email: string, otp: string): Promise<void> {
-        await this.mailer.sendMail({
-            to: email,
-            subject: 'Mã xác thực tài khoản Sheets',
-            text: `Mã OTP của bạn là ${otp}. Mã có hiệu lực trong 15 phút.`,
-            html: `
-                <h2>Xác thực tài khoản Sheets</h2>
+        try {
+            await this.mailer.sendMail({
+                to: email,
+                subject: 'Mã xác thực tài khoản Sheets',
+                text: `Mã OTP của bạn là ${otp}. Mã có hiệu lực trong 15 phút.`,
+                html: `
+                    <h2>Xác thực tài khoản Sheets</h2>
 
-                <p>Mã OTP của bạn là:</p>
+                    <p>Mã OTP của bạn là:</p>
 
-                <p style="
-                    font-size: 28px;
-                    font-weight: bold;
-                    letter-spacing: 5px;
-                ">
-                    ${otp}
-                </p>
+                    <p style="
+                        font-size: 28px;
+                        font-weight: bold;
+                        letter-spacing: 5px;
+                    ">
+                        ${otp}
+                    </p>
 
-                <p>Mã có hiệu lực trong 15 phút.</p>
-                <p>Nếu bạn không đăng ký tài khoản, hãy bỏ qua email này.</p>
-            `,
-        });
+                    <p>Mã có hiệu lực trong 15 phút.</p>
+                    <p>Nếu bạn không đăng ký tài khoản, hãy bỏ qua email này.</p>
+                `,
+            });
+        } catch (error: any) {
+            console.warn(`[Mailer Warning] Chưa thể gửi email tới ${email}: ${error?.message}`);
+            console.log(`\n==================================================`);
+            console.log(`🔑 [DEV OTP] MÃ OTP CỦA ${email} LÀ: ${otp}`);
+            console.log(`==================================================\n`);
+        }
     }
 
     async login(dto: LoginDto): Promise<LoginResponseDto> {
