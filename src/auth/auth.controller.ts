@@ -12,7 +12,7 @@ import {
 	UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
@@ -29,7 +29,7 @@ export class AuthController {
 	@ApiOperation({
 		summary: 'Đăng ký tài khoản',
 		description:
-			'Tạo tài khoản ở trạng thái pending, gửi mã OTP qua email và lưu email vào cookie xác thực trong 15 phút.',
+			'Tạo tài khoản ở trạng thái pending, gửi mã OTP qua email (in ra terminal [DEV OTP]) và lưu email vào cookie xác thực trong 15 phút.',
 	})
 	@ApiResponse({ status: 201, description: 'Đăng ký và gửi OTP thành công' })
 	@ApiResponse({ status: 400, description: 'Dữ liệu đăng ký không hợp lệ' })
@@ -61,7 +61,7 @@ export class AuthController {
 	@ApiOperation({
 		summary: 'Xác thực OTP',
 		description:
-			'Lấy email từ cookie verify_email, kiểm tra OTP còn hạn và kích hoạt tài khoản nếu mã hợp lệ.',
+			'Lấy email từ cookie verify_email (hoặc truyền trong body), kiểm tra OTP còn hạn và kích hoạt tài khoản nếu mã hợp lệ.',
 	})
 	@ApiResponse({
 		status: 200,
@@ -72,14 +72,25 @@ export class AuthController {
 		description: 'Cookie xác thực bị thiếu hoặc OTP không đúng, đã hết hạn',
 	})
 	async verifyOtp(
-		@Cookies('verify_email') email: string | undefined,
+		@Req() request: Request,
+		@Cookies('verify_email') cookieEmail: string | undefined,
 		@Body() dto: VerifyOtpDto,
 		@Res({ passthrough: true }) response: Response,
 	) {
-		// nếu email không có trong cookie -> hết phiên đăng kí
+		let email = cookieEmail ?? dto.email;
+
+		// Fallback kiểm tra raw header cookie
+		if (!email && request.headers?.cookie) {
+			const match = request.headers.cookie.match(/verify_email=([^;]+)/);
+			if (match) {
+				email = decodeURIComponent(match[1]);
+			}
+		}
+
+		// nếu email không có -> hết phiên đăng ký hoặc thiếu thông tin
 		if (!email) {
 			throw new BadRequestException(
-				'Phiên xác thực đã hết hạn, vui lòng đăng kí lại',
+				'Phiên xác thực đã hết hạn hoặc thiếu email xác thực. Vui lòng truyền email hoặc đăng ký lại.',
 			);
 		}
 

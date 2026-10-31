@@ -43,11 +43,24 @@ export class StorageService {
   }
 
   /**
+   * Khắc phục lỗi font tiếng Việt khi Multer decode dạng Latin1 thay vì UTF-8
+   */
+  fixFilenameEncoding(rawName: string): string {
+    if (!rawName) return 'file';
+    try {
+      return Buffer.from(rawName, 'latin1').toString('utf8');
+    } catch {
+      return rawName;
+    }
+  }
+
+  /**
    * Chuẩn hóa tên file: loại bỏ ký tự nguy hiểm, ngăn chặn path traversal
    */
   sanitizeFilename(rawName: string): string {
-    const ext = path.extname(rawName).slice(0, 20); // Giới hạn độ dài đuôi file
-    const base = path.basename(rawName, ext);
+    const fixedName = this.fixFilenameEncoding(rawName);
+    const ext = path.extname(fixedName).slice(0, 20); // Giới hạn độ dài đuôi file
+    const base = path.basename(fixedName, ext);
 
     // Thay thế các ký tự không an toàn hoặc khoảng trắng
     const cleanBase = base
