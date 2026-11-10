@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { PrismaModule } from './prisma/prisma.module.js';
@@ -12,10 +13,17 @@ import { FilesModule } from './files/files.module.js';
 
 @Module({
   imports: [
-    PrismaModule, 
+    /**
+     * Khởi tạo scheduler của NestJS.
+     *
+     * forRoot() chỉ được gọi một lần trong toàn bộ ứng dụng.
+     */
+    ScheduleModule.forRoot(),
+
+    PrismaModule,
     StorageModule,
-    AuthModule, 
-    HealthModule, 
+    AuthModule,
+    HealthModule,
     TodosModule,
     UsersModule,
     LinksModule,
