@@ -90,6 +90,31 @@ export class LinksService {
       throw new ConflictException(`Link "${fullSlug}" đã tồn tại. Vui lòng chọn custom_slug khác.`);
     }
 
+    // Kiểm tra người tạo link có quyền chia sẻ cho các team đã chọn không.
+    // Chỉ được gắn link vào team mà mình là thành viên và team chưa bị xóa.
+    if (dto.team_ids?.length) {
+      const teamIds = [...new Set(dto.team_ids)];
+      const memberships = await this.prisma.teamMember.findMany({
+        where: {
+          user_id: userId,
+          team_id: { in: teamIds },
+          team: { deleted_at: null },
+        },
+        select: { team_id: true },
+      });
+
+      const allowedTeamIds = new Set(memberships.map((member) => member.team_id));
+      const invalidTeamIds = teamIds.filter((teamId) => !allowedTeamIds.has(teamId));
+
+      if (invalidTeamIds.length > 0) {
+        throw new ForbiddenException(
+          `Bạn không phải thành viên của team có ID: ${invalidTeamIds.join(', ')}`,
+        );
+      }
+
+      dto.team_ids = teamIds;
+    }
+
     // 4. Xử lý chế độ hết hạn (ExpiryMode) và giới hạn tải tuân thủ nghiêm ngặt ràng buộc DB:
     // - time: bắt buộc expires_at hợp lệ, max_access_count PHẢI LÀ NULL
     // - access_count: bắt buộc max_access_count > 0, expires_at PHẢI LÀ NULL
@@ -539,6 +564,9 @@ export class LinksService {
             where: {
               user_id: currentUser.id,
               team_id: { in: allowedTeamIds },
+              // Chỉ thành viên của team chưa bị xóa mới được cấp quyền tải.
+              // Xóa team là xóa mềm nên phải lọc deleted_at ngay tại đây.
+              team: { deleted_at: null },
             },
           });
           if (membership) {

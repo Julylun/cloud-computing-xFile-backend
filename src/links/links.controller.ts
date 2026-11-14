@@ -13,15 +13,11 @@ import {
   Req,
   Res,
   StreamableFile,
-  UploadedFile,
   UseGuards,
-  UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
   ApiBody,
-  ApiConsumes,
   ApiHeader,
   ApiOperation,
   ApiParam,
@@ -30,39 +26,12 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { diskStorage } from 'multer';
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/jwt-auth.guard.js';
 import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard.js';
 import { CreateLinkDto } from './dto/create-link.dto.js';
-import { GuestLinkResponseDto } from './dto/guest-link-response.dto.js';
 import { LinkResponseDto } from './dto/link-response.dto.js';
 import { LinksService } from './links.service.js';
-
-const baseUploadDir = path.resolve(
-  process.env.UPLOAD_DIR ?? path.join(process.cwd(), 'uploads'),
-);
-const tempDir = path.join(baseUploadDir, 'temp');
-if (!fs.existsSync(tempDir)) {
-  fs.mkdirSync(tempDir, { recursive: true });
-}
-
-const guestMulterOptions = {
-  storage: diskStorage({
-    destination: (_req, _file, cb) => {
-      cb(null, tempDir);
-    },
-    filename: (_req, _file, cb) => {
-      const uniqueId = crypto.randomUUID();
-      cb(null, uniqueId);
-    },
-  }),
-  limits: {
-    fileSize: 50 * 1024 * 1024, // 50MB
-  },
-};
 
 @ApiTags('Links')
 @Controller('links')
@@ -142,46 +111,6 @@ export class LinksController {
     @Body() dto: CreateLinkDto,
   ): Promise<LinkResponseDto> {
     return this.linksService.createLink(req.user.id, dto);
-  }
-
-  /**
-   * B2 — Khách (Guest) upload file tối đa 50MB: Tự động cấp link copy dạng guess/files/<uuid> (Hết hạn sau 24h)
-   */
-  @Post('guest')
-  @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({
-    summary: 'B2 — Upload file cho khách (Guest) tối đa 50MB, tự động cấp link copy (24h)',
-    description:
-      'Người dùng chưa đăng nhập upload file (tối đa 50MB). Nhận ngay link chia sẻ dạng guess/files/<uuid> để copy, link hết hạn sau 24 giờ.',
-  })
-  @ApiConsumes('multipart/form-data')
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['file'],
-      properties: {
-        file: {
-          type: 'string',
-          format: 'binary',
-          description: 'File upload (tối đa 50MB)',
-        },
-      },
-    },
-  })
-  @ApiResponse({
-    status: 201,
-    description: 'Upload thành công, trả về link chia sẻ cho khách để copy',
-    type: GuestLinkResponseDto,
-  })
-  @ApiResponse({
-    status: 413,
-    description: 'File vượt quá giới hạn 50MB',
-  })
-  @UseInterceptors(FileInterceptor('file', guestMulterOptions))
-  async uploadGuestLink(
-    @UploadedFile() file: Express.Multer.File,
-  ): Promise<GuestLinkResponseDto> {
-    return this.linksService.createGuestLink(file);
   }
 
   /**
