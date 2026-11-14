@@ -10,6 +10,7 @@ import { UsersModule } from './users/users.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { LinksModule } from './links/links.module.js';
 import { FilesModule } from './files/files.module.js';
+import { TeamsModule } from './teams/teams.module.js';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { FilesModule } from './files/files.module.js';
     UsersModule,
     LinksModule,
     FilesModule,
+    TeamsModule,
   ],
   controllers: [
     AppController

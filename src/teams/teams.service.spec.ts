@@ -1,0 +1,212 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TeamRole } from '../generated/prisma/enums.js';
+import { TeamsService } from './teams.service.js';
+
+describe('TeamsService - Quản lý team (D1-D3)', () => {
+  let service: TeamsService;
+  let prismaMock: any;
+
+  const teamFixture = (overrides: Record<string, unknown> = {}) => ({
+    id: 1,
+    name: 'Nhóm đồ án A',
+    owner_id: 1,
+    deleted_at: null,
+    created_at: new Date('2026-11-01T00:00:00.000Z'),
+    team_members: [
+      {
+        user_id: 1,
+        role: TeamRole.owner,
+        joined_at: new Date('2026-11-01T00:00:00.000Z'),
+        user: { id: 1, email: 'owner@example.com', display_name: 'Owner' },
+      },
+      {
+        user_id: 2,
+        role: TeamRole.member,
+        joined_at: new Date('2026-11-02T00:00:00.000Z'),
+        user: { id: 2, email: 'member@example.com', display_name: 'Member' },
+      },
+    ],
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    prismaMock = {
+      team: {
+        create: vi.fn(),
+        findFirst: vi.fn(),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      teamMember: {
+        findMany: vi.fn().mockResolvedValue([]),
+        create: vi.fn().mockResolvedValue({}),
+        delete: vi.fn().mockResolvedValue({}),
+      },
+      user: {
+        findFirst: vi.fn(),
+      },
+    };
+
+    service = new TeamsService(prismaMock);
+  });
+
+  describe('createTeam (D1)', () => {
+    it('tạo team và gán người tạo làm owner', async () => {
+      prismaMock.team.create.mockResolvedValue(teamFixture());
+
+      const result = await service.createTeam(1, { name: '  Nhóm đồ án A  ' });
+
+      expect(prismaMock.team.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            name: 'Nhóm đồ án A',
+            owner_id: 1,
+            team_members: {
+              create: { user_id: 1, role: TeamRole.owner },
+            },
+          }),
+        }),
+      );
+      expect(result.members).toHaveLength(2);
+      expect(result.members[0].role).toBe(TeamRole.owner);
+    });
+  });
+
+  describe('renameTeam (D2)', () => {
+    it('owner đổi tên team thành công', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.team.update.mockResolvedValue(
+        teamFixture({ name: 'Tên mới' }),
+      );
+
+      const result = await service.renameTeam(1, 1, { name: 'Tên mới' });
+
+      expect(result.name).toBe('Tên mới');
+    });
+
+    it('thành viên thường không được đổi tên team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.renameTeam(2, 1, { name: 'Tên mới' }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prismaMock.team.update).not.toHaveBeenCalled();
+    });
+
+    it('team đã bị xóa mềm trả về 404', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.renameTeam(1, 1, { name: 'Tên mới' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('addMember (D3)', () => {
+    it('thêm thành viên đã có tài khoản active', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.user.findFirst.mockResolvedValue({ id: 3 });
+
+      await service.addMember(1, 1, { email: 'new@example.com' });
+
+      expect(prismaMock.teamMember.create).toHaveBeenCalledWith({
+        data: { team_id: 1, user_id: 3, role: TeamRole.member },
+      });
+    });
+
+    it('không cho gán role owner qua API thêm thành viên', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.addMember(1, 1, {
+          email: 'new@example.com',
+          role: TeamRole.owner,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('removeMember (D3)', () => {
+    it('không thể xóa owner khỏi team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.removeMember(1, 1, 1),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('leaveTeam', () => {
+    it('owner không thể rời team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.leaveTeam(1, 1),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prismaMock.teamMember.delete).not.toHaveBeenCalled();
+    });
+
+    it('thành viên rời team thành công', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      const result = await service.leaveTeam(2, 1);
+
+      expect(result.message).toContain('thành công');
+      expect(prismaMock.teamMember.delete).toHaveBeenCalledWith({
+        where: { team_id_user_id: { team_id: 1, user_id: 2 } },
+      });
+    });
+
+    it('người ngoài team không thể rời team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.leaveTeam(99, 1),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  describe('deleteTeam', () => {
+    it('owner xóa mềm team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      const result = await service.deleteTeam(1, 1);
+
+      expect(result.message).toContain('thành công');
+      expect(prismaMock.team.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { deleted_at: expect.any(Date) },
+      });
+    });
+
+    it('thành viên thường không được xóa team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.deleteTeam(2, 1),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prismaMock.team.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getMyTeams', () => {
+    it('chỉ trả về team chưa bị xóa và sắp theo ngày tham gia', async () => {
+      prismaMock.teamMember.findMany.mockResolvedValue([
+        { team: teamFixture() },
+      ]);
+
+      const result = await service.getMyTeams(1);
+
+      expect(prismaMock.teamMember.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { user_id: 1, team: { deleted_at: null } },
+        }),
+      );
+      expect(result).toHaveLength(1);
+    });
+  });
+});

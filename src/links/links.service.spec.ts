@@ -37,6 +37,7 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
       },
       teamMember: {
         findFirst: vi.fn().mockResolvedValue(null),
+        findMany: vi.fn().mockResolvedValue([]),
       },
       $transaction: vi.fn().mockImplementation(async (callback) => {
         if (typeof callback === 'function') {
@@ -145,6 +146,7 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
         created_at: new Date(),
       };
       prismaMock.file.findFirst.mockResolvedValue(mockFile);
+      prismaMock.teamMember.findMany.mockResolvedValue([{ team_id: 2 }]);
 
       const futureDate = new Date(Date.now() + 86400000).toISOString();
 
@@ -176,6 +178,28 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
 
       expect(res.max_access_count).toBe(3);
       expect(res.teams?.[0].name).toBe('Nhóm B');
+    });
+
+    it('từ chối khi gắn link vào team mà user không phải thành viên', async () => {
+      prismaMock.file.findFirst.mockResolvedValue({
+        id: 10,
+        owner_id: 1,
+        original_name: 'bao_cao.pdf',
+        size_bytes: BigInt(2048),
+        mime_type: 'application/pdf',
+        storage_key: '1/uuid/bao_cao.pdf',
+        created_at: new Date(),
+      });
+      prismaMock.teamMember.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.createLink(1, {
+          file_id: 10,
+          team_ids: [99],
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(prismaMock.link.create).not.toHaveBeenCalled();
     });
   });
 
@@ -346,6 +370,49 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
           access_count: { increment: 1 },
         },
       });
+    });
+
+    it('không cấp quyền tải qua team đã bị xóa mềm', async () => {
+      prismaMock.link.findFirst.mockResolvedValue({
+        id: 2,
+        slug: '1/files/team-link',
+        status: LinkStatus.active,
+        expires_at: null,
+        max_access_count: null,
+        download_count: 0,
+        access_mode: LinkAccessMode.public,
+        link_teams: [{ team_id: 7 }],
+        link_email_allowlist: [],
+        file: {
+          id: 10,
+          owner_id: 1,
+          storage_key: '1/mock-uuid/test.pdf',
+          original_name: 'test.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: BigInt(100),
+        },
+      });
+      // Query chỉ trả về membership của team chưa bị xóa,
+      // nên team đã xóa mềm không thể cấp quyền.
+      prismaMock.teamMember.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.downloadLink(1, 'team-link', {
+          id: 2,
+          email: 'member@example.com',
+          username: 'member',
+          display_name: 'Member',
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(prismaMock.teamMember.findFirst).toHaveBeenCalledWith({
+        where: {
+          user_id: 2,
+          team_id: { in: [7] },
+          team: { deleted_at: null },
+        },
+      });
+      expect(prismaMock.link.update).not.toHaveBeenCalled();
     });
   });
 });
