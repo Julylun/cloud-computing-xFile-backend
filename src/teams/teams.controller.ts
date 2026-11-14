@@ -71,13 +71,13 @@ export class TeamsController {
 
   @Get(':id')
   @ApiOperation({
-    summary: 'Chi tiết team',
+    summary: 'Xem chi tiết team (chỉ owner)',
     description:
-      'Xem thông tin chi tiết 1 team kèm danh sách thành viên. Chỉ thành viên của team mới xem được.',
+      'Xem thông tin chi tiết 1 team kèm danh sách thành viên. Chỉ chủ sở hữu (owner) của team mới có quyền xem.',
   })
   @ApiParam({ name: 'id', type: Number, description: 'ID của team' })
   @ApiResponse({ status: 200, description: 'Lấy chi tiết team thành công', type: TeamResponseDto })
-  @ApiResponse({ status: 403, description: 'Bạn không phải thành viên của team này' })
+  @ApiResponse({ status: 403, description: 'Chỉ chủ sở hữu team mới có quyền xem chi tiết' })
   @ApiResponse({ status: 404, description: 'Không tìm thấy team' })
   getTeamDetail(
     @Req() req: AuthenticatedRequest,
@@ -143,25 +143,6 @@ export class TeamsController {
     @Param('userId', ParseIntPipe) userId: number,
   ): Promise<TeamResponseDto> {
     return this.teamsService.removeMember(req.user.id, id, userId);
-  }
-
-  @Delete(':id/leave')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary: 'D3 — Rời khỏi team',
-    description:
-      'Thành viên tự rời khỏi team. Chủ sở hữu không thể rời mà phải xóa team.',
-  })
-  @ApiParam({ name: 'id', type: Number, description: 'ID của team' })
-  @ApiResponse({ status: 200, description: 'Rời team thành công' })
-  @ApiResponse({ status: 400, description: 'Chủ sở hữu không thể rời team' })
-  @ApiResponse({ status: 403, description: 'Bạn không phải thành viên của team này' })
-  @ApiResponse({ status: 404, description: 'Không tìm thấy team' })
-  leaveTeam(
-    @Req() req: AuthenticatedRequest,
-    @Param('id', ParseIntPipe) id: number,
-  ): Promise<{ message: string }> {
-    return this.teamsService.leaveTeam(req.user.id, id);
   }
 
   @Delete(':id')

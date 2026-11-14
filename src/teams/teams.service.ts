@@ -132,11 +132,11 @@ export class TeamsService {
   }
 
   /**
-   * Chi tiết 1 team kèm danh sách thành viên. Chỉ thành viên của team mới xem được.
+   * Chi tiết 1 team kèm danh sách thành viên. Chỉ owner của team mới xem được.
    */
   async getTeamDetail(userId: number, teamId: number): Promise<TeamResponseDto> {
     const team = await this.findTeamOrThrow(teamId);
-    this.assertIsMember(team, userId);
+    this.assertIsOwner(team, userId);
 
     return this.mapToResponse(team);
   }
@@ -250,44 +250,6 @@ export class TeamsService {
   }
 
   /**
-   * Thành viên (không phải owner) tự rời khỏi team.
-   *
-   * Owner không được rời vì team sẽ không còn chủ sở hữu;
-   * owner phải dùng API xóa team.
-   */
-  async leaveTeam(
-    userId: number,
-    teamId: number,
-  ): Promise<{ message: string }> {
-    const team = await this.findTeamOrThrow(teamId);
-
-    if (team.owner_id === userId) {
-      throw new BadRequestException(
-        'Chủ sở hữu không thể rời team. Hãy xóa team nếu không còn sử dụng.',
-      );
-    }
-
-    const membership = team.team_members.find(
-      (member) => member.user_id === userId,
-    );
-
-    if (!membership) {
-      throw new ForbiddenException('Bạn không phải thành viên của team này');
-    }
-
-    await this.prisma.teamMember.delete({
-      where: {
-        team_id_user_id: {
-          team_id: teamId,
-          user_id: userId,
-        },
-      },
-    });
-
-    return { message: 'Đã rời team thành công' };
-  }
-
-  /**
    * Xóa mềm team. Chỉ owner mới có quyền thực hiện.
    *
    * Dùng deleted_at thay vì xóa cứng để giữ lịch sử thành viên
@@ -335,13 +297,6 @@ export class TeamsService {
       throw new ForbiddenException(
         'Chỉ chủ sở hữu team mới có quyền thực hiện thao tác này',
       );
-    }
-  }
-
-  private assertIsMember(team: TeamWithMembers, userId: number): void {
-    const isMember = team.team_members.some((member) => member.user_id === userId);
-    if (!isMember) {
-      throw new ForbiddenException('Bạn không phải thành viên của team này');
     }
   }
 

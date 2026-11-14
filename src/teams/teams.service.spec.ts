@@ -76,6 +76,42 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
     });
   });
 
+  describe('getTeamDetail', () => {
+    it('owner xem chi tiết team kèm danh sách thành viên', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      const result = await service.getTeamDetail(1, 1);
+
+      expect(result.id).toBe(1);
+      expect(result.members).toHaveLength(2);
+      expect(result.members[0].role).toBe(TeamRole.owner);
+    });
+
+    it('thành viên thường không được xem chi tiết team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.getTeamDetail(2, 1),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('người ngoài team không được xem chi tiết team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.getTeamDetail(99, 1),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('team không tồn tại hoặc đã xóa mềm trả 404', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.getTeamDetail(1, 123),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
   describe('renameTeam (D2)', () => {
     it('owner đổi tên team thành công', async () => {
       prismaMock.team.findFirst.mockResolvedValue(teamFixture());
@@ -137,36 +173,6 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
       await expect(
         service.removeMember(1, 1, 1),
       ).rejects.toBeInstanceOf(BadRequestException);
-    });
-  });
-
-  describe('leaveTeam', () => {
-    it('owner không thể rời team', async () => {
-      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
-
-      await expect(
-        service.leaveTeam(1, 1),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      expect(prismaMock.teamMember.delete).not.toHaveBeenCalled();
-    });
-
-    it('thành viên rời team thành công', async () => {
-      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
-
-      const result = await service.leaveTeam(2, 1);
-
-      expect(result.message).toContain('thành công');
-      expect(prismaMock.teamMember.delete).toHaveBeenCalledWith({
-        where: { team_id_user_id: { team_id: 1, user_id: 2 } },
-      });
-    });
-
-    it('người ngoài team không thể rời team', async () => {
-      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
-
-      await expect(
-        service.leaveTeam(99, 1),
-      ).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 
