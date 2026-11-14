@@ -262,6 +262,76 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
     });
   });
 
+  describe('cleanupExpiredGuestFiles (cron dọn file guest hết hạn)', () => {
+    const expiredLink = (id: number, fileId: number, storageKey: string) => ({
+      id,
+      file_id: fileId,
+      slug: `guess/files/uuid-${id}`,
+      file: { id: fileId, storage_key: storageKey },
+    });
+
+    it('xóa link, file trong DB và file trên đĩa, trả về số file đã xóa', async () => {
+      prismaMock.link.findMany.mockResolvedValue([
+        expiredLink(1, 11, 'guest/uuid-1/a.pdf'),
+        expiredLink(2, 22, 'guest/uuid-2/b.pdf'),
+      ]);
+
+      const count = await service.cleanupExpiredGuestFiles();
+
+      expect(count).toBe(2);
+      expect(prismaMock.link.delete).toHaveBeenCalledWith({ where: { id: 1 } });
+      expect(prismaMock.link.delete).toHaveBeenCalledWith({ where: { id: 2 } });
+      expect(prismaMock.file.delete).toHaveBeenCalledWith({ where: { id: 11 } });
+      expect(prismaMock.file.delete).toHaveBeenCalledWith({ where: { id: 22 } });
+      expect(storageMock.deleteFile).toHaveBeenCalledWith('guest/uuid-1/a.pdf');
+      expect(storageMock.deleteFile).toHaveBeenCalledWith('guest/uuid-2/b.pdf');
+    });
+
+    it('trả về 0 và không gọi xóa gì khi không có file hết hạn', async () => {
+      prismaMock.link.findMany.mockResolvedValue([]);
+
+      const count = await service.cleanupExpiredGuestFiles();
+
+      expect(count).toBe(0);
+      expect(prismaMock.link.delete).not.toHaveBeenCalled();
+      expect(prismaMock.file.delete).not.toHaveBeenCalled();
+      expect(storageMock.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('chỉ đếm file xóa thành công, lỗi 1 file không làm hỏng cả lượt dọn', async () => {
+      prismaMock.link.findMany.mockResolvedValue([
+        expiredLink(1, 11, 'guest/uuid-1/a.pdf'),
+        expiredLink(2, 22, 'guest/uuid-2/b.pdf'),
+      ]);
+
+      // File thứ nhất lỗi khi xóa bản ghi DB.
+      prismaMock.link.delete.mockImplementation(({ where }: any) => {
+        if (where.id === 1) {
+          return Promise.reject(new Error('DB tạm thời không phản hồi'));
+        }
+        return Promise.resolve({});
+      });
+
+      const count = await service.cleanupExpiredGuestFiles();
+
+      // Chỉ file thứ hai xóa được nên số đếm phải là 1, không phải 2.
+      expect(count).toBe(1);
+      expect(prismaMock.link.delete).toHaveBeenCalledTimes(2);
+    });
+
+    it('không xóa file trên đĩa nếu xóa bản ghi DB thất bại', async () => {
+      prismaMock.link.findMany.mockResolvedValue([
+        expiredLink(1, 11, 'guest/uuid-1/a.pdf'),
+      ]);
+      prismaMock.link.delete.mockRejectedValue(new Error('DB lỗi'));
+
+      const count = await service.cleanupExpiredGuestFiles();
+
+      expect(count).toBe(0);
+      expect(storageMock.deleteFile).not.toHaveBeenCalled();
+    });
+  });
+
   describe('deleteLink', () => {
     it('xóa link thành công nhưng KHÔNG xóa file vật lý (1 File N Links)', async () => {
       const mockLink = {

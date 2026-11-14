@@ -647,7 +647,15 @@ export class LinksService {
   }
 
   /**
-   * Dọn dẹp tất cả các file của khách (guest) đã hết hạn quá 24h
+   * Dọn dẹp tất cả file của khách (guest) đã hết hạn.
+   *
+   * Trả về số file đã xóa THÀNH CÔNG, không phải số bản ghi tìm thấy.
+   *
+   * Thứ tự xóa: DB trước, file trên đĩa sau.
+   * - Nếu xóa file trước mà xóa DB lỗi, ta còn bản ghi trỏ tới file đã mất
+   *   -> người dùng bấm link sẽ nhận lỗi 500.
+   * - Nếu xóa DB xong mà xóa file lỗi, chỉ còn file rác vô hình trên đĩa,
+   *   không ảnh hưởng người dùng.
    */
   async cleanupExpiredGuestFiles(): Promise<number> {
     const expiredLinks = await this.prisma.link.findMany({
@@ -664,17 +672,22 @@ export class LinksService {
       },
     });
 
+    let deletedCount = 0;
+
     for (const link of expiredLinks) {
       try {
-        await this.storageService.deleteFile(link.file.storage_key);
         await this.prisma.link.delete({ where: { id: link.id } });
         await this.prisma.file.delete({ where: { id: link.file_id } });
+        await this.storageService.deleteFile(link.file.storage_key);
+        deletedCount++;
       } catch (err: any) {
-        this.logger.warn(`Lỗi khi dọn dẹp file guest hết hạn ${link.slug}: ${err?.message}`);
+        this.logger.warn(
+          `Lỗi khi dọn dẹp file guest hết hạn ${link.slug}: ${err?.message}`,
+        );
       }
     }
 
-    return expiredLinks.length;
+    return deletedCount;
   }
 
   /**
