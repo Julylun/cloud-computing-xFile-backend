@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -22,6 +23,7 @@ import {
 import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/jwt-auth.guard.js';
 import { AddMemberDto } from './dto/add-member.dto.js';
 import { CreateTeamDto } from './dto/create-team.dto.js';
+import { SearchTeamsDto } from './dto/search-teams.dto.js';
 import { TeamResponseDto } from './dto/team-response.dto.js';
 import { UpdateTeamDto } from './dto/update-team.dto.js';
 import { TeamsService } from './teams.service.js';
@@ -52,15 +54,19 @@ export class TeamsController {
   @Get()
   @ApiOperation({
     summary: 'Danh sách team của tôi',
-    description: 'Lấy tất cả team mà người dùng hiện tại đang là thành viên (kể cả team tự tạo).',
+    description:
+      'Lấy tất cả team mà người dùng hiện tại đang là thành viên (kể cả team tự tạo). Có 2 bộ lọc độc lập: team_name và username; team thỏa mãn một trong hai điều kiện sẽ được trả về.',
   })
   @ApiResponse({
     status: 200,
     description: 'Lấy danh sách team thành công',
     type: [TeamResponseDto],
   })
-  getMyTeams(@Req() req: AuthenticatedRequest): Promise<TeamResponseDto[]> {
-    return this.teamsService.getMyTeams(req.user.id);
+  getMyTeams(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: SearchTeamsDto,
+  ): Promise<TeamResponseDto[]> {
+    return this.teamsService.getMyTeams(req.user.id, query);
   }
 
   @Get(':id')

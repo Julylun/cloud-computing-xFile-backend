@@ -208,5 +208,112 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
       );
       expect(result).toHaveLength(1);
     });
+
+    it('tìm theo team_name hoặc username thành viên, không phân biệt hoa thường', async () => {
+      prismaMock.teamMember.findMany.mockResolvedValue([
+        { team: teamFixture() },
+      ]);
+
+      await service.getMyTeams(1, {
+        team_name: '  Nhom  ',
+        username: '  NhuAn  ',
+      });
+
+      expect(prismaMock.teamMember.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            user_id: 1,
+            team: {
+              deleted_at: null,
+              OR: [
+                {
+                  name: {
+                    contains: 'Nhom',
+                    mode: 'insensitive',
+                  },
+                },
+                {
+                  team_members: {
+                    some: {
+                      user: {
+                        username: {
+                          contains: 'NhuAn',
+                          mode: 'insensitive',
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      );
+    });
+
+    it('chỉ lọc tên team khi không truyền username', async () => {
+      await service.getMyTeams(1, { team_name: 'Nhóm A' });
+
+      expect(prismaMock.teamMember.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            user_id: 1,
+            team: {
+              deleted_at: null,
+              OR: [
+                {
+                  name: {
+                    contains: 'Nhóm A',
+                    mode: 'insensitive',
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      );
+    });
+
+    it('chỉ lọc username khi không truyền team_name', async () => {
+      await service.getMyTeams(1, { username: 'member' });
+
+      expect(prismaMock.teamMember.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            user_id: 1,
+            team: {
+              deleted_at: null,
+              OR: [
+                {
+                  team_members: {
+                    some: {
+                      user: {
+                        username: {
+                          contains: 'member',
+                          mode: 'insensitive',
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      );
+    });
+
+    it('không thêm điều kiện tìm kiếm khi cả hai bộ lọc đều rỗng', async () => {
+      await service.getMyTeams(1, {
+        team_name: '   ',
+        username: '  ',
+      });
+
+      expect(prismaMock.teamMember.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { user_id: 1, team: { deleted_at: null } },
+        }),
+      );
+    });
   });
 });

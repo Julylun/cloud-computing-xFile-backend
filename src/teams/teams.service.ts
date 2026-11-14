@@ -61,12 +61,55 @@ export class TeamsService {
 
   /**
    * Danh sách team mà người dùng hiện tại đang là thành viên (kể cả team tự tạo).
+   *
+   * Có 2 bộ lọc độc lập, quan hệ OR:
+   * - team_name: tên team chứa từ khóa.
+   * - username: có ít nhất 1 thành viên có username chứa từ khóa.
+   *
+   * So khớp không phân biệt hoa thường.
    */
-  async getMyTeams(userId: number): Promise<TeamResponseDto[]> {
+  async getMyTeams(
+    userId: number,
+    filters: { team_name?: string; username?: string } = {},
+  ): Promise<TeamResponseDto[]> {
+    const teamName = filters.team_name?.trim();
+    const username = filters.username?.trim();
+    const searchConditions = [
+      ...(teamName
+        ? [
+            {
+              name: {
+                contains: teamName,
+                mode: 'insensitive' as const,
+              },
+            },
+          ]
+        : []),
+      ...(username
+        ? [
+            {
+              team_members: {
+                some: {
+                  user: {
+                    username: {
+                      contains: username,
+                      mode: 'insensitive' as const,
+                    },
+                  },
+                },
+              },
+            },
+          ]
+        : []),
+    ];
+
     const memberships = await this.prisma.teamMember.findMany({
       where: {
         user_id: userId,
-        team: { deleted_at: null },
+        team: {
+          deleted_at: null,
+          ...(searchConditions.length ? { OR: searchConditions } : {}),
+        },
       },
       include: {
         team: {
