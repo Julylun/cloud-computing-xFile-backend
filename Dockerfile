@@ -40,6 +40,9 @@ RUN apk add --no-cache curl openssl
 ENV NODE_ENV=production
 ENV PORT=3000
 
+# Create uploads directory with non-root node ownership before switching user
+RUN mkdir -p /app/uploads && chown -R node:node /app/uploads
+
 # Set non-root user
 USER node
 
