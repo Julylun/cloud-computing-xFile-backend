@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { AuthController } from "./auth.controller.js";
 import { AuthService } from "./auth.service.js";
+import { AuthCleanupService } from "./auth-cleanup.service.js";
 import { MailerModule } from '@nestjs-modules/mailer';
 import { JwtModule } from '@nestjs/jwt';
 import { JwtAuthGuard } from "./jwt-auth.guard.js";
@@ -38,6 +39,7 @@ if (!jwtSecret) {
     controllers: [AuthController],
     providers: [
         AuthService,
+        AuthCleanupService,
         JwtAuthGuard,
         OptionalJwtAuthGuard,
     ],

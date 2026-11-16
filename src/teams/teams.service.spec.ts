@@ -10,6 +10,7 @@ import { TeamsService } from './teams.service.js';
 describe('TeamsService - Quản lý team (D1-D3)', () => {
   let service: TeamsService;
   let prismaMock: any;
+  let linksMock: any;
 
   const teamFixture = (overrides: Record<string, unknown> = {}) => ({
     id: 1,
@@ -49,9 +50,29 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
       user: {
         findFirst: vi.fn(),
       },
+      linkTeam: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({}),
+        delete: vi.fn().mockResolvedValue({}),
+      },
+      link: {
+        findFirst: vi.fn(),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      $transaction: vi.fn().mockImplementation(async (promises) => Promise.all(promises)),
     };
 
-    service = new TeamsService(prismaMock);
+    linksMock = {
+      downloadLink: vi.fn().mockResolvedValue({
+        filePath: '/uploads/storage/test.docx',
+        originalName: 'test.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        sizeBytes: 1024n,
+      }),
+    };
+
+    service = new TeamsService(prismaMock, linksMock);
   });
 
   describe('createTeam (D1)', () => {
@@ -320,6 +341,219 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
           where: { user_id: 1, team: { deleted_at: null } },
         }),
       );
+    });
+  });
+
+  describe('D6 — Team role: updateMemberRole & transferOwnership', () => {
+    it('owner cập nhật role của member thành admin', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.teamMember.update = vi.fn().mockResolvedValue({});
+
+      await service.updateMemberRole(1, 1, 2, { role: TeamRole.admin });
+
+      expect(prismaMock.teamMember.update).toHaveBeenCalledWith({
+        where: { team_id_user_id: { team_id: 1, user_id: 2 } },
+        data: { role: TeamRole.admin },
+      });
+    });
+
+    it('thành viên thường không được cập nhật role người khác', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.updateMemberRole(2, 1, 2, { role: TeamRole.admin }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('không được đổi role của owner qua updateMemberRole', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.updateMemberRole(1, 1, 1, { role: TeamRole.member }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('owner chuyển giao quyền sở hữu team cho thành viên khác', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.team.update = vi.fn().mockResolvedValue({});
+      prismaMock.teamMember.update = vi.fn().mockResolvedValue({});
+
+      await service.transferOwnership(1, 1, { new_owner_user_id: 2 });
+
+      expect(prismaMock.$transaction).toHaveBeenCalledOnce();
+      expect(prismaMock.team.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { owner_id: 2 },
+      });
+    });
+
+    it('từ chối chuyển giao quyền cho người ngoài team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(
+        service.transferOwnership(1, 1, { new_owner_user_id: 999 }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('D4 — Quản lý links trong team', () => {
+    const linkFixture = () => ({
+      id: 10,
+      slug: '1/files/bao-cao',
+      access_mode: 'private',
+      expiry_mode: 'none',
+      expires_at: null,
+      status: 'active',
+      download_count: 5,
+      created_at: new Date(),
+      file: {
+        id: 100,
+        original_name: 'bao-cao.pdf',
+        size_bytes: BigInt(2048),
+        mime_type: 'application/pdf',
+        owner_id: 1,
+        owner: { id: 1, username: 'owner', display_name: 'Owner', email: 'owner@example.com' },
+      },
+    });
+
+    it('thành viên trong team xem được danh sách link', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.linkTeam.findMany.mockResolvedValue([
+        { team_id: 1, link: linkFixture() },
+      ]);
+
+      const links = await service.getTeamLinks(2, 1);
+
+      expect(links).toHaveLength(1);
+      expect(links[0].slug).toBe('1/files/bao-cao');
+      expect(links[0].file.original_name).toBe('bao-cao.pdf');
+    });
+
+    it('người ngoài team không xem được links trong team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(service.getTeamLinks(999, 1)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('chia sẻ link thành công vào team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.link.findFirst.mockResolvedValue(linkFixture());
+      prismaMock.linkTeam.findUnique.mockResolvedValue(null);
+      prismaMock.linkTeam.create.mockResolvedValue({});
+
+      const result = await service.shareLinkToTeam(1, 1, { link_id: 10 });
+
+      expect(result.id).toBe(10);
+      expect(prismaMock.linkTeam.create).toHaveBeenCalledWith({
+        data: { link_id: 10, team_id: 1 },
+      });
+    });
+
+    it('gỡ link khỏi team thành công bởi chủ link', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.linkTeam.findUnique.mockResolvedValue({
+        link_id: 10,
+        team_id: 1,
+        link: linkFixture(),
+      });
+      prismaMock.linkTeam.delete.mockResolvedValue({});
+
+      const result = await service.removeLinkFromTeam(1, 1, 10);
+
+      expect(result.message).toContain('thành công');
+      expect(prismaMock.linkTeam.delete).toHaveBeenCalledWith({
+        where: { link_id_team_id: { link_id: 10, team_id: 1 } },
+      });
+    });
+  });
+
+  describe('D5 — Share link team với mã QR', () => {
+    const linkFixture = () => ({
+      id: 10,
+      slug: '1/files/bao-cao',
+      status: 'active',
+      expires_at: new Date('2026-12-31T00:00:00.000Z'),
+    });
+
+    it('thành viên lấy mã QR code Data URL thành công', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.linkTeam.findUnique.mockResolvedValue({
+        link_id: 10,
+        team_id: 1,
+        link: linkFixture(),
+      });
+
+      const qr = await service.getTeamLinkQr(2, 1, 10);
+
+      expect(qr.team_id).toBe(1);
+      expect(qr.link_id).toBe(10);
+      expect(qr.qr_code).toMatch(/^data:image\/png;base64,/);
+      expect(qr.share_url).toContain('1/files/bao-cao');
+      expect(qr.download_url).toContain('1/files/bao-cao/download');
+    });
+
+    it('thành viên lấy buffer ảnh PNG của mã QR thành công', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+      prismaMock.linkTeam.findUnique.mockResolvedValue({
+        link_id: 10,
+        team_id: 1,
+        link: linkFixture(),
+      });
+
+      const buffer = await service.getTeamLinkQrBuffer(2, 1, 10);
+
+      expect(Buffer.isBuffer(buffer)).toBe(true);
+      expect(buffer.length).toBeGreaterThan(0);
+    });
+
+    it('người ngoài team không được lấy mã QR link team', async () => {
+      prismaMock.team.findFirst.mockResolvedValue(teamFixture());
+
+      await expect(service.getTeamLinkQr(999, 1, 10)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('tải file thành công bằng URL quét được từ mã QR (downloadByQr)', async () => {
+      const currentUser = { id: 2, email: 'member@example.com', display_name: 'Member' };
+      const dto = {
+        qr_content: 'http://localhost:3000/21/files/link-test-co-mat-khau',
+        password: 'mypassword',
+      };
+
+      const result = await service.downloadByQr(currentUser, dto);
+
+      expect(linksMock.downloadLink).toHaveBeenCalledWith(
+        '21',
+        'link-test-co-mat-khau',
+        currentUser,
+        'mypassword',
+      );
+      expect(result.originalName).toBe('test.docx');
+    });
+
+    it('tải file thành công khi QR content có đuôi /download', async () => {
+      const currentUser = { id: 2, email: 'member@example.com', display_name: 'Member' };
+      const dto = {
+        qr_content: 'http://192.168.1.9:3000/21/files/bao-cao/download',
+      };
+
+      await service.downloadByQr(currentUser, dto);
+
+      expect(linksMock.downloadLink).toHaveBeenCalledWith(
+        '21',
+        'bao-cao',
+        currentUser,
+        undefined,
+      );
+    });
+
+    it('từ chối khi chuỗi quét QR không đúng định dạng', async () => {
+      const currentUser = { id: 2, email: 'member@example.com', display_name: 'Member' };
+
+      await expect(
+        service.downloadByQr(currentUser, { qr_content: 'http://google.com/invalid' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 });
