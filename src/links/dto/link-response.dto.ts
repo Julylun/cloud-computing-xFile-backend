@@ -60,6 +60,9 @@ export class LinkResponseDto {
   @ApiProperty({ example: 0 })
   download_count: number;
 
+  @ApiProperty({ example: 0, description: 'Số lượt xem link đã ghi nhận' })
+  view_count: number;
+
   @ApiPropertyOptional({ type: [LinkTeamResponseDto], description: 'Danh sách các nhóm được chia sẻ link' })
   teams?: LinkTeamResponseDto[];
 

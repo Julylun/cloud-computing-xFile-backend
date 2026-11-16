@@ -1,12 +1,10 @@
 import {
   Controller,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Param,
   Post,
-  Query,
   Req,
   Res,
   StreamableFile,
@@ -23,6 +21,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
+import type { Request } from 'express';
 import { diskStorage } from 'multer';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -130,8 +129,16 @@ export class GuestController {
     status: 404,
     description: 'Không tìm thấy link',
   })
-  async getGuestLinkInfo(@Param('uuid') uuid: string): Promise<LinkResponseDto> {
-    return this.linksService.getPublicLink('guess', uuid);
+  async getGuestLinkInfo(
+    @Param('uuid') uuid: string,
+    @Req() request: Request,
+  ): Promise<LinkResponseDto> {
+    return this.linksService.getPublicLink(
+      'guess',
+      uuid,
+      undefined,
+      request.headers['x-analytics-visitor-id'] as string | undefined,
+    );
   }
 
   /**
@@ -162,9 +169,16 @@ export class GuestController {
   })
   async downloadGuestFile(
     @Param('uuid') uuid: string,
+    @Req() request: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<StreamableFile> {
-    const downloadData = await this.linksService.downloadLink('guess', uuid);
+    const downloadData = await this.linksService.downloadLink(
+      'guess',
+      uuid,
+      undefined,
+      undefined,
+      request.headers['x-analytics-visitor-id'] as string | undefined,
+    );
 
     res.set({
       'Content-Type': downloadData.mimeType || 'application/octet-stream',

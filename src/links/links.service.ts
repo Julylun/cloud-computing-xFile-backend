@@ -15,8 +15,9 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { StorageService } from '../storage/storage.service.js';
 import { CreateLinkDto } from './dto/create-link.dto.js';
 import { GuestLinkResponseDto } from './dto/guest-link-response.dto.js';
+import { LinkAnalyticsResponseDto } from './dto/link-analytics-response.dto.js';
 import { LinkResponseDto } from './dto/link-response.dto.js';
-import { ExpiryMode, LinkAccessMode, LinkStatus } from '../generated/prisma/enums.js';
+import { ExpiryMode, LinkAccessMode, LinkStatus, LinkAnalyticsEventType } from '../generated/prisma/enums.js';
 import type { AuthenticatedUser } from '../auth/jwt-auth.guard.js';
 
 const SALT_ROUND = 10;
@@ -335,7 +336,173 @@ export class LinksService {
       },
     });
 
-    return links.map((link) => this.mapToResponse(link));
+    const linkIds = links.map((link) => link.id);
+    const eventCounts = linkIds.length
+      ? await this.prisma.linkAnalyticsEvent.groupBy({
+          by: ['link_id', 'event_type'],
+          where: { link_id: { in: linkIds } },
+          _count: { _all: true },
+        })
+      : [];
+    const viewCounts = new Map<number, number>();
+    for (const row of eventCounts) {
+      if (row.event_type === LinkAnalyticsEventType.view) {
+        viewCounts.set(row.link_id, row._count._all);
+      }
+    }
+
+    return links.map((link) =>
+      this.mapToResponse({ ...link, view_count: viewCounts.get(link.id) ?? 0 }),
+    );
+  }
+
+  async getMyLinkAnalytics(
+    userId: number,
+    linkId: number,
+    days: number,
+  ): Promise<LinkAnalyticsResponseDto> {
+    if (![7, 30, 90].includes(days)) {
+      throw new BadRequestException('days chỉ được phép là 7, 30 hoặc 90');
+    }
+
+    const link = await this.prisma.link.findFirst({
+      where: {
+        id: linkId,
+        status: { not: LinkStatus.deleted },
+        file: { owner_id: userId, deleted_at: null },
+      },
+      select: {
+        id: true,
+        slug: true,
+        title: true,
+        download_count: true,
+        file: { select: { id: true, original_name: true } },
+      },
+    });
+    if (!link) {
+      throw new NotFoundException('Không tìm thấy link chia sẻ hoặc bạn không có quyền xem thống kê');
+    }
+
+    const fileLinks = await this.prisma.link.findMany({
+      where: { file_id: link.file.id, status: { not: LinkStatus.deleted } },
+      select: { id: true, download_count: true },
+    });
+    const end = new Date();
+    const start = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate()));
+    start.setUTCDate(start.getUTCDate() - days + 1);
+    const startDate = start.toISOString().slice(0, 10);
+    const endDate = end.toISOString().slice(0, 10);
+
+    type AggregateRow = {
+      view_count: bigint;
+      download_count: bigint;
+      unique_visitors: bigint;
+      last_accessed_at: Date | null;
+    };
+    type DailyRow = {
+      date: string;
+      view_count: bigint;
+      download_count: bigint;
+    };
+
+    const [allTimeRows, periodRows, dailyRows, recentEvents] = await Promise.all([
+      this.prisma.$queryRaw<AggregateRow[]>`
+        SELECT
+          COUNT(*) FILTER (WHERE event_type = 'view')::bigint AS view_count,
+          COUNT(*) FILTER (WHERE event_type = 'download')::bigint AS download_count,
+          COUNT(DISTINCT visitor_hash)::bigint AS unique_visitors,
+          MAX(created_at) AS last_accessed_at
+        FROM link_analytics_events
+        WHERE link_id IN (
+          SELECT id FROM links
+          WHERE file_id = ${link.file.id} AND status <> 'deleted'
+        )
+      `,
+      this.prisma.$queryRaw<AggregateRow[]>`
+        SELECT
+          COUNT(*) FILTER (WHERE event_type = 'view')::bigint AS view_count,
+          COUNT(*) FILTER (WHERE event_type = 'download')::bigint AS download_count,
+          COUNT(DISTINCT visitor_hash)::bigint AS unique_visitors,
+          MAX(created_at) AS last_accessed_at
+        FROM link_analytics_events
+        WHERE link_id IN (
+          SELECT id FROM links
+          WHERE file_id = ${link.file.id} AND status <> 'deleted'
+        )
+          AND created_at >= ${start}
+          AND created_at <= ${end}
+      `,
+      this.prisma.$queryRaw<DailyRow[]>`
+        SELECT
+          TO_CHAR(DATE_TRUNC('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS date,
+          COUNT(*) FILTER (WHERE event_type = 'view')::bigint AS view_count,
+          COUNT(*) FILTER (WHERE event_type = 'download')::bigint AS download_count
+        FROM link_analytics_events
+        WHERE link_id IN (
+          SELECT id FROM links
+          WHERE file_id = ${link.file.id} AND status <> 'deleted'
+        )
+          AND created_at >= ${start}
+          AND created_at <= ${end}
+        GROUP BY DATE_TRUNC('day', created_at AT TIME ZONE 'UTC')
+        ORDER BY DATE_TRUNC('day', created_at AT TIME ZONE 'UTC')
+      `,
+      this.prisma.linkAnalyticsEvent.findMany({
+        where: {
+          link: { file_id: link.file.id, status: { not: LinkStatus.deleted } },
+        },
+        orderBy: { created_at: 'desc' },
+        take: 20,
+        select: { event_type: true, created_at: true },
+      }),
+    ]);
+
+    const allTime = allTimeRows[0];
+    const period = periodRows[0];
+    const dailyByDate = new Map(
+      dailyRows.map((row) => [
+        row.date,
+        { view_count: Number(row.view_count), download_count: Number(row.download_count) },
+      ]),
+    );
+    const daily = Array.from({ length: days }, (_, index) => {
+      const date = new Date(start);
+      date.setUTCDate(start.getUTCDate() + index);
+      const key = date.toISOString().slice(0, 10);
+      return {
+        date: key,
+        view_count: dailyByDate.get(key)?.view_count ?? 0,
+        download_count: dailyByDate.get(key)?.download_count ?? 0,
+      };
+    });
+
+    return {
+      file_id: link.file.id,
+      file: {
+        id: link.file.id,
+        name: link.file.original_name,
+        title: link.title,
+        share_path: `/${link.slug}`,
+      },
+      period: { days, from: startDate, to: endDate },
+      totals: {
+        view_count: Number(period?.view_count ?? 0),
+        download_count: Number(period?.download_count ?? 0),
+        unique_visitors: Number(period?.unique_visitors ?? 0),
+        last_accessed_at: period?.last_accessed_at ?? null,
+      },
+      all_time: {
+        view_count: Number(allTime?.view_count ?? 0),
+        download_count: fileLinks.reduce((total, item) => total + item.download_count, 0),
+        unique_visitors: Number(allTime?.unique_visitors ?? 0),
+        last_accessed_at: allTime?.last_accessed_at ?? null,
+      },
+      daily,
+      recent_activity: recentEvents.map((event) => ({
+        event_type: event.event_type,
+        occurred_at: event.created_at,
+      })),
+    };
   }
 
   /**
@@ -388,6 +555,7 @@ export class LinksService {
     userIdParam: number | string,
     slugParam: string,
     currentUser?: AuthenticatedUser,
+    visitorId?: string,
   ): Promise<LinkResponseDto> {
     const isGuest =
       String(userIdParam).toLowerCase() === 'guess' ||
@@ -455,6 +623,10 @@ export class LinksService {
       );
     }
 
+    if (currentUser?.id !== link.file.owner_id) {
+      await this.recordAnalyticsEvent(link.id, LinkAnalyticsEventType.view, visitorId);
+    }
+
     return this.mapToResponse(link);
   }
 
@@ -466,6 +638,7 @@ export class LinksService {
     slugParam: string,
     currentUser?: AuthenticatedUser,
     password?: string,
+    visitorId?: string,
   ): Promise<{
     filePath: string;
     originalName: string;
@@ -597,13 +770,22 @@ export class LinksService {
     }
 
     // 6. Tăng download_count và access_count
-    await this.prisma.link.update({
-      where: { id: link.id },
-      data: {
-        download_count: { increment: 1 },
-        access_count: { increment: 1 },
-      },
-    });
+    await this.prisma.$transaction([
+      this.prisma.link.update({
+        where: { id: link.id },
+        data: {
+          download_count: { increment: 1 },
+          access_count: { increment: 1 },
+        },
+      }),
+      this.prisma.linkAnalyticsEvent.create({
+        data: {
+          link_id: link.id,
+          event_type: LinkAnalyticsEventType.download,
+          visitor_hash: this.hashVisitorId(visitorId),
+        },
+      }),
+    ]);
 
     return {
       filePath,
@@ -734,6 +916,7 @@ export class LinksService {
       share_path: `/${link.slug}`,
       access_count: link.access_count,
       download_count: link.download_count,
+      view_count: link.view_count ?? 0,
       teams: link.link_teams?.map((lt: any) =>
         lt.team
           ? { id: lt.team.id, name: lt.team.name }
@@ -749,5 +932,27 @@ export class LinksService {
         created_at: link.file.created_at,
       },
     };
+  }
+
+  private async recordAnalyticsEvent(
+    linkId: number,
+    eventType: LinkAnalyticsEventType,
+    visitorId?: string,
+  ): Promise<void> {
+    await this.prisma.linkAnalyticsEvent.create({
+      data: {
+        link_id: linkId,
+        event_type: eventType,
+        visitor_hash: this.hashVisitorId(visitorId),
+      },
+    });
+  }
+
+  private hashVisitorId(visitorId?: string): string {
+    const id =
+      visitorId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(visitorId)
+        ? visitorId
+        : crypto.randomUUID();
+    return crypto.createHash('sha256').update(id).digest('hex');
   }
 }
