@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -31,6 +32,7 @@ import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/jwt-auth.guard.
 import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard.js';
 import { CreateLinkDto } from './dto/create-link.dto.js';
 import { LinkResponseDto } from './dto/link-response.dto.js';
+import { LinkAnalyticsResponseDto } from './dto/link-analytics-response.dto.js';
 import { LinksService } from './links.service.js';
 
 @ApiTags('Links')
@@ -162,7 +164,12 @@ export class LinksController {
     @Param('userId') userId: string,
     @Param('slug') slug: string,
   ): Promise<LinkResponseDto> {
-    return this.linksService.getPublicLink(userId, slug, req.user);
+    return this.linksService.getPublicLink(
+      userId,
+      slug,
+      req.user,
+      req.headers['x-analytics-visitor-id'] as string | undefined,
+    );
   }
 
   /**
@@ -217,6 +224,7 @@ export class LinksController {
       slug,
       req.user,
       password,
+      req.headers['x-analytics-visitor-id'] as string | undefined,
     );
 
     res.set({
@@ -228,6 +236,31 @@ export class LinksController {
 
     const fileStream = fs.createReadStream(downloadData.filePath);
     return new StreamableFile(fileStream);
+  }
+
+  @Get(':id/analytics')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Thống kê lượt xem, tải và người truy cập theo file',
+    description:
+      'ID trong đường dẫn là ID của một link thuộc file cần thống kê. Trả về số liệu tổng hợp của file đó qua các link không bị xóa, chuỗi theo ngày trong kỳ chọn và 20 hoạt động gần nhất. days chỉ nhận 7, 30 hoặc 90.',
+  })
+  @ApiParam({ name: 'id', type: Number, description: 'ID số của link' })
+  @ApiQuery({ name: 'days', required: false, enum: [7, 30, 90], example: 7 })
+  @ApiResponse({ status: 200, type: LinkAnalyticsResponseDto })
+  @ApiResponse({ status: 400, description: 'Khoảng thời gian không hợp lệ' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy link thuộc tài khoản hiện tại' })
+  async getLinkAnalytics(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('days') days?: string,
+  ): Promise<LinkAnalyticsResponseDto> {
+    const parsedDays = days === undefined ? 7 : Number(days);
+    if (!Number.isInteger(parsedDays)) {
+      throw new BadRequestException('days chỉ được phép là 7, 30 hoặc 90');
+    }
+    return this.linksService.getMyLinkAnalytics(req.user.id, id, parsedDays);
   }
 
   /**

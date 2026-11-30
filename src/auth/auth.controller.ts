@@ -17,6 +17,9 @@ import { AuthService } from './auth.service.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
 import { LoginDto } from './dto/login.dto.js';
+import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
+import { VerifyResetOtpDto } from './dto/verify-reset-otp.dto.js';
+import { ResetPasswordDto } from './dto/reset-password.dto.js';
 import { type AuthenticatedRequest, JwtAuthGuard } from './jwt-auth.guard.js';
 
 @ApiTags('Auth')
@@ -99,6 +102,132 @@ export class AuthController {
 
 		// luôn luôn xóa cookie sau khi xác minh xong
 		response.clearCookie('verify_email', {
+			httpOnly: true,
+			sameSite: 'lax',
+			secure: process.env.NODE_ENV === 'production',
+			path: '/',
+		});
+
+		return result;
+	}
+
+	@Post('forgot-password')
+	@HttpCode(HttpStatus.OK)
+	@ApiOperation({
+		summary: 'Yêu cầu đặt lại mật khẩu (Quên mật khẩu - A2)',
+		description:
+			'Người dùng nhập email. Hệ thống kiểm tra tài khoản, sinh mã OTP 6 chữ số và gửi qua email (đồng thời in [DEV OTP] trong terminal nếu đang dev). Đồng thời lưu email vào cookie reset_email trong 15 phút.',
+	})
+	@ApiResponse({
+		status: 200,
+		description: 'Đã gửi mã OTP đặt lại mật khẩu thành công',
+	})
+	@ApiResponse({
+		status: 400,
+		description: 'Dữ liệu không hợp lệ',
+	})
+	@ApiResponse({
+		status: 404,
+		description: 'Không tìm thấy tài khoản với email này',
+	})
+	@ApiResponse({
+		status: 403,
+		description: 'Tài khoản đã bị khóa',
+	})
+	async forgotPassword(
+		@Body() dto: ForgotPasswordDto,
+		@Res({ passthrough: true }) response: Response,
+	) {
+		const result = await this.authService.forgotPassword(dto.email);
+
+		response.cookie('reset_email', result.email, {
+			httpOnly: true,
+			sameSite: 'lax',
+			secure: process.env.NODE_ENV === 'production',
+			maxAge: 15 * 60 * 1000,
+			path: '/',
+		});
+
+		return result;
+	}
+
+	@Post('verify-reset-otp')
+	@HttpCode(HttpStatus.OK)
+	@ApiOperation({
+		summary: 'Kiểm tra mã OTP quên mật khẩu',
+		description:
+			'Xác minh mã OTP trước khi cho phép người dùng nhập mật khẩu mới. Hỗ trợ lấy email tự động từ cookie reset_email hoặc truyền trực tiếp trong body.',
+	})
+	@ApiResponse({
+		status: 200,
+		description: 'Mã OTP hợp lệ',
+	})
+	@ApiResponse({
+		status: 400,
+		description: 'Mã OTP không đúng hoặc đã hết hạn',
+	})
+	async verifyResetOtp(
+		@Req() request: Request,
+		@Cookies('reset_email') cookieEmail: string | undefined,
+		@Body() dto: VerifyResetOtpDto,
+	) {
+		let email = cookieEmail ?? dto.email;
+
+		if (!email && request.headers?.cookie) {
+			const match = request.headers.cookie.match(/reset_email=([^;]+)/);
+			if (match) {
+				email = decodeURIComponent(match[1]);
+			}
+		}
+
+		if (!email) {
+			throw new BadRequestException(
+				'Thiếu thông tin email để xác thực OTP. Vui lòng truyền email hoặc yêu cầu mã OTP mới.',
+			);
+		}
+
+		return this.authService.verifyResetOtp(email, dto.otp);
+	}
+
+	@Post('reset-password')
+	@HttpCode(HttpStatus.OK)
+	@ApiOperation({
+		summary: 'Đặt lại mật khẩu mới',
+		description:
+			'Nhập email (hoặc dùng cookie reset_email), mã OTP hợp lệ và mật khẩu mới để đổi mật khẩu. Nếu xác thực thành công, mật khẩu mới được cập nhật, mã OTP được đánh dấu đã dùng và toàn bộ phiên đăng nhập cũ bị thu hồi.',
+	})
+	@ApiResponse({
+		status: 200,
+		description: 'Đặt lại mật khẩu thành công',
+	})
+	@ApiResponse({
+		status: 400,
+		description: 'Mã OTP không đúng, hết hạn hoặc mật khẩu xác nhận không khớp',
+	})
+	async resetPassword(
+		@Req() request: Request,
+		@Cookies('reset_email') cookieEmail: string | undefined,
+		@Body() dto: ResetPasswordDto,
+		@Res({ passthrough: true }) response: Response,
+	) {
+		let email = cookieEmail ?? dto.email;
+
+		if (!email && request.headers?.cookie) {
+			const match = request.headers.cookie.match(/reset_email=([^;]+)/);
+			if (match) {
+				email = decodeURIComponent(match[1]);
+			}
+		}
+
+		if (!email) {
+			throw new BadRequestException(
+				'Thiếu thông tin email cần đặt lại mật khẩu. Vui lòng truyền email hoặc yêu cầu mã OTP mới.',
+			);
+		}
+
+		const result = await this.authService.resetPassword(email, dto);
+
+		response.clearCookie('reset_email', {
 			httpOnly: true,
 			sameSite: 'lax',
 			secure: process.env.NODE_ENV === 'production',

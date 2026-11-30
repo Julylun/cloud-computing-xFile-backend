@@ -17,7 +17,7 @@ jobs:
     with:
       service-name: backend
       dockerfile-path: ./Dockerfile
-      lint-command: npm run lint
+      lint-command: npm run prisma:generate && npm run lint
       test-command: npm test
       node-version: "22"
     secrets:

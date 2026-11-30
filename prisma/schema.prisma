@@ -29,6 +29,13 @@ enum LinkStatus {
   deleted
 }
 
+enum LinkAnalyticsEventType {
+  view
+  download
+
+  @@map("link_analytics_event_type")
+}
+
 /// C5 — cách link hết hạn
 enum ExpiryMode {
   none
@@ -95,6 +102,7 @@ model PasswordResetToken {
   id         Int       @id @default(autoincrement())
   user_id    Int
   token_hash String    @unique
+  otp        String?
   expires_at DateTime  @db.Timestamptz(6)
   used_at    DateTime? @db.Timestamptz(6)
 
@@ -186,11 +194,27 @@ model Link {
   file                 File                 @relation(fields: [file_id], references: [id], onDelete: Cascade)
   link_teams           LinkTeam[]
   link_email_allowlist LinkEmailAllowlist[]
+  analytics_events     LinkAnalyticsEvent[]
 
   @@index([file_id])
   @@index([status])
   @@index([expires_at])
   @@map("links")
+}
+
+model LinkAnalyticsEvent {
+  id            Int                    @id @default(autoincrement())
+  link_id       Int
+  event_type    LinkAnalyticsEventType
+  visitor_hash  String                 @db.Char(64)
+  created_at    DateTime               @default(now()) @db.Timestamptz(6)
+
+  link Link @relation(fields: [link_id], references: [id], onDelete: Cascade)
+
+  @@index([link_id, created_at])
+  @@index([link_id, event_type, created_at])
+  @@index([link_id, visitor_hash])
+  @@map("link_analytics_events")
 }
 
 // ─────────────────────────────────────────────────────────────

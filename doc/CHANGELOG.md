@@ -2,6 +2,66 @@
 
 Tài liệu ghi lại các thay đổi, tính năng mới và thư viện đã thêm vào dự án so với mã nguồn gốc.
 
+## [Cập nhật ngày 17/11/2026] - Bổ sung Module Quản lý Team: Quản lý Links (D4), Share Link Team kèm mã QR (D5) & Phân quyền Team Role (D6)
+
+### 1. 🚀 Các tính năng & Endpoint mới
+* **D4 — Quản lý Links trong Team**:
+  * `GET /teams/:id/links`: Thành viên trong team xem toàn bộ danh sách các link được chia sẻ vào team kèm thông tin file, dung lượng, người tải lên và số lượt tải.
+  * `POST /teams/:id/links`: Chia sẻ một link vào team. Chỉ chủ sở hữu link hoặc Quản trị viên/Chủ sở hữu team mới có quyền chia sẻ.
+  * `DELETE /teams/:id/links/:linkId`: Gỡ link ra khỏi team (chỉ hủy liên kết trong `link_teams`, không xóa file hay link gốc). Chủ link hoặc Quản trị viên/Chủ team có quyền gỡ.
+* **D5 — Share Link Team kèm mã QR (Runtime QR Generation & Scan to Download)**:
+  * Cho phép thiết lập thời hạn hết hạn (`expires_at`) khi chia sẻ link vào team.
+  * `GET /teams/:id/links/:linkId/qr`: Sinh mã QR code trực tiếp (runtime) chứa đường dẫn tải link trong team, trả về Data URL base64 image để hiển thị nhanh trên web/mobile kèm `download_url`.
+  * `GET /teams/:id/links/:linkId/qr/image`: Stream trực tiếp file ảnh nhị phân `image/png` của mã QR để tải về hoặc nhúng thẻ `<img src="...">`.
+  * `POST /teams/download-by-qr`: Thành viên trong nhóm sau khi đăng nhập có thể dán nội dung/URL quét được từ mã QR (ví dụ `http://localhost:3000/21/files/link-test-co-mat-khau` hoặc `21/files/link-test-co-mat-khau`) kèm mật khẩu (nếu có) để tải file trực tiếp về máy tính.
+* **D6 — Phân quyền thành viên (Team Role)**:
+  * Phân cấp 3 vai trò rõ ràng: `owner`, `admin`, `member`.
+  * `PATCH /teams/:id/members/:userId/role`: Chủ sở hữu team có quyền cập nhật vai trò của thành viên thành `admin` hoặc `member`.
+  * `POST /teams/:id/transfer-ownership`: Chuyển quyền chủ sở hữu (Owner) của team cho thành viên khác. Chủ cũ sẽ chuyển thành `admin`.
+  * Phân quyền thực tế: Owner/Admin có quyền thêm thành viên, xóa thành viên thường, quản lý và chia sẻ links trong team; Thành viên thường (`member`) có thể xem links, chia sẻ link của mình và tự rời team.
+
+### 2. 📦 Thư viện mới đã cài đặt
+* **`qrcode`** & **`@types/qrcode`**: Thư viện sinh mã QR code hiệu năng cao, hỗ trợ sinh Data URL Base64 và PNG Buffer nhị phân.
+
+### 3. 🧪 Kiểm thử tự động (Unit Tests)
+* Mở rộng `src/teams/teams.service.spec.ts` thêm 15 ca kiểm thử mới cho D4, D5, D6 và tính năng tải file qua mã QR.
+* Toàn bộ **100/100 tests** của dự án đều PASSED.
+
+---
+
+## [Cập nhật ngày 16/11/2026] - Tính năng Quên Mật Khẩu (Password Reset - Mã A2)
+
+### 1. 🚀 Các tính năng & Endpoint mới
+* **Yêu cầu mã OTP đặt lại mật khẩu (`POST /auth/forgot-password`)**:
+  * Người dùng nhập email cần lấy lại mật khẩu.
+  * Hệ thống kiểm tra tài khoản, sinh mã OTP 6 chữ số an toàn và lưu token băm SHA-256 (`token_hash`) vào bảng `password_reset_tokens`.
+  * Hạn dùng OTP: **15 phút**.
+  * Gửi mã OTP xác nhận qua email (MailerService); đồng thời in ra log console `[DEV OTP]` để phục vụ kiểm thử nhanh trong môi trường phát triển.
+  * Tự động lưu cookie `reset_email` trong 15 phút.
+* **Xác minh mã OTP (`POST /auth/verify-reset-otp`)**:
+  * Hỗ trợ frontend xác minh mã OTP trước khi hiển thị màn hình nhập mật khẩu mới.
+  * Tự động nhận email từ cookie `reset_email` hoặc từ body request.
+* **Đặt lại mật khẩu mới (`POST /auth/reset-password`)**:
+  * Người dùng gửi mã OTP, mật khẩu mới (`new_password`) và xác nhận mật khẩu (`confirm_password`).
+  * Kiểm tra tính hợp lệ và hạn sử dụng của OTP trong bảng `password_reset_tokens`.
+  * Mã hóa mật khẩu mới bằng `bcrypt` (10 rounds).
+  * Chạy transaction Prisma:
+    * Cập nhật mật khẩu mới cho tài khoản (đồng thời kích hoạt tài khoản nếu đang ở trạng thái `pending`).
+    * Đánh dấu mã OTP đã sử dụng (`used_at = now()`).
+    * **Bảo mật tối đa (A2 & A4):** Thu hồi toàn bộ phiên đăng nhập cũ trong bảng `auth_tokens` (`revoked_at = now()`).
+    * Xóa cookie `reset_email`.
+
+### 2. 🧪 Kiểm thử tự động (Unit Tests)
+* Bổ sung đầy đủ 8 ca kiểm thử mới trong `src/auth/auth.service.spec.ts` kiểm tra toàn diện các luồng:
+  * Gửi OTP thành công khi email tồn tại.
+  * Từ chối khi email không tồn tại (404) hoặc tài khoản bị khóa (403).
+  * Kiểm tra OTP đúng/sai/hết hạn (400).
+  * Đặt lại mật khẩu thành công và revoke các JWT token cũ.
+  * Từ chối khi mật khẩu xác nhận không trùng khớp.
+* Toàn bộ **84/84 unit & e2e tests** của dự án đều PASSED.
+
+---
+
 ## [Cập nhật ngày 29/10/2026] - Tái cấu trúc Kiến trúc: Mô hình 1 File - N Links, Guest Upload 50MB (24h), Format Link <userId>/files/<slug>, Fix Encoding Tiếng Việt & Ràng buộc DB
 
 ### 1. 🚀 Các tính năng & Tái cấu trúc kiến trúc cốt lõi (Core Architecture & Features)

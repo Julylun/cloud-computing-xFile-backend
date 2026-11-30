@@ -25,6 +25,12 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
         delete: vi.fn().mockResolvedValue({}),
         count: vi.fn().mockResolvedValue(0),
       },
+      linkAnalyticsEvent: {
+        create: vi.fn().mockResolvedValue({}),
+        findMany: vi.fn().mockResolvedValue([]),
+        groupBy: vi.fn().mockResolvedValue([]),
+      },
+      $queryRaw: vi.fn(),
       file: {
         findFirst: vi.fn(),
         findMany: vi.fn().mockResolvedValue([]),
@@ -440,6 +446,125 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
           access_count: { increment: 1 },
         },
       });
+      expect(prismaMock.linkAnalyticsEvent.create).toHaveBeenCalledWith({
+        data: {
+          link_id: 1,
+          event_type: 'download',
+          visitor_hash: expect.any(String),
+        },
+      });
+    });
+  });
+
+  describe('getMyLinkAnalytics', () => {
+    it('trả số liệu theo từng link và bổ sung ngày không có hoạt động', async () => {
+      prismaMock.link.findFirst.mockResolvedValue({
+        id: 8,
+        slug: '1/files/report',
+        title: 'Báo cáo',
+        download_count: 4,
+        file: { id: 12, original_name: 'report.pdf' },
+      });
+      prismaMock.link.findMany.mockResolvedValue([
+        { id: 8, download_count: 4 },
+        { id: 9, download_count: 6 },
+      ]);
+      prismaMock.$queryRaw
+        .mockResolvedValueOnce([{
+          view_count: 5n,
+          download_count: 2n,
+          unique_visitors: 3n,
+          last_accessed_at: new Date('2026-11-13T10:00:00.000Z'),
+        }])
+        .mockResolvedValueOnce([{
+          view_count: 2n,
+          download_count: 1n,
+          unique_visitors: 2n,
+          last_accessed_at: new Date('2026-11-13T10:00:00.000Z'),
+        }])
+        .mockResolvedValueOnce([{
+          date: new Date().toISOString().slice(0, 10),
+          view_count: 2n,
+          download_count: 1n,
+        }]);
+
+      const result = await service.getMyLinkAnalytics(1, 8, 7);
+
+      expect(result.file_id).toBe(12);
+      expect(result.all_time).toMatchObject({
+        view_count: 5,
+        download_count: 10,
+        unique_visitors: 3,
+      });
+      expect(prismaMock.link.findMany).toHaveBeenCalledWith({
+        where: { file_id: 12, status: { not: LinkStatus.deleted } },
+        select: { id: true, download_count: true },
+      });
+      expect(result.daily).toHaveLength(7);
+      expect(result.daily.reduce((sum, day) => sum + day.view_count, 0)).toBe(2);
+      expect(result.recent_activity).toEqual([]);
+    });
+
+    it('chỉ cho phép chủ sở hữu xem thống kê link của họ', async () => {
+      prismaMock.link.findFirst.mockResolvedValue(null);
+
+      await expect(service.getMyLinkAnalytics(2, 8, 7)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('chỉ chấp nhận kỳ thống kê 7, 30 hoặc 90 ngày', async () => {
+      await expect(service.getMyLinkAnalytics(1, 8, 14)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(prismaMock.link.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getPublicLink analytics', () => {
+    it('records public views but excludes the link owner', async () => {
+      prismaMock.link.findFirst.mockResolvedValue({
+        id: 8,
+        slug: '1/files/report',
+        title: null,
+        access_mode: LinkAccessMode.public,
+        status: LinkStatus.active,
+        expiry_mode: ExpiryMode.none,
+        expires_at: null,
+        max_access_count: null,
+        access_count: 0,
+        download_count: 0,
+        created_at: new Date(),
+        link_teams: [],
+        link_email_allowlist: [],
+        file: {
+          id: 12,
+          owner_id: 1,
+          original_name: 'report.pdf',
+          size_bytes: BigInt(100),
+          mime_type: 'application/pdf',
+          created_at: new Date(),
+        },
+      });
+
+      await service.getPublicLink(1, 'report', undefined, '550e8400-e29b-41d4-a716-446655440000');
+      expect(prismaMock.linkAnalyticsEvent.create).toHaveBeenCalledWith({
+        data: {
+          link_id: 8,
+          event_type: 'view',
+          visitor_hash: expect.any(String),
+        },
+      });
+
+      prismaMock.linkAnalyticsEvent.create.mockClear();
+      await service.getPublicLink(
+        1,
+        'report',
+        { id: 1 } as any,
+        '550e8400-e29b-41d4-a716-446655440000',
+      );
+      expect(prismaMock.linkAnalyticsEvent.create).not.toHaveBeenCalled();
     });
 
     it('không cấp quyền tải qua team đã bị xóa mềm', async () => {

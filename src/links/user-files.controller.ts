@@ -47,7 +47,12 @@ export class UserFilesController {
     @Param('userId') userId: string,
     @Param('slug') slug: string,
   ): Promise<LinkResponseDto> {
-    return this.linksService.getPublicLink(userId, slug, req.user);
+    return this.linksService.getPublicLink(
+      userId,
+      slug,
+      req.user,
+      req.headers['x-analytics-visitor-id'] as string | undefined,
+    );
   }
 
   @Get(':slug/download')
@@ -74,6 +79,7 @@ export class UserFilesController {
       slug,
       req.user,
       password,
+      req.headers['x-analytics-visitor-id'] as string | undefined,
     );
 
     res.set({

@@ -57,6 +57,34 @@ $ npm run test:e2e
 $ npm run test:cov
 ```
 
+## Link analytics
+
+Apply the analytics migration to the database configured for this backend, then
+regenerate the Prisma client and start the backend:
+
+```bash
+npm run prisma:deploy
+npm run prisma:generate
+npm run start:dev
+```
+
+The authenticated endpoint `GET /links/:id/analytics?days=7` returns
+file-level view/download totals aggregated across that file's non-deleted links,
+anonymous unique visitor counts, last access time, daily series and the 20 most
+recent events. `days` may be `7`, `30` or `90`. The frontend Analytics page
+lets the link owner choose a file and period.
+
+The frontend assigns a persistent random visitor ID per browser; the backend
+stores only its SHA-256 hash. Counts start accumulating after the migration is
+applied. Previous downloads remain reflected in the link's lifetime download
+counter, but historical dates and visitor identities cannot be reconstructed.
+
+To verify: open a public share link in a non-owner browser, then download it.
+The owner's Analytics page should show the view and download, an anonymous
+visitor count, the latest activity time, bars for each day, and recent activity.
+Refreshing from the same browser increments views but not unique visitors;
+opening it as the owner does not add a view.
+
 ## Deployment
 
 When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
