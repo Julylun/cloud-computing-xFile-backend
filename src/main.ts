@@ -7,6 +7,20 @@ import { AppModule } from './app.module.js';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
+  const allowedOrigins = (
+    process.env.CORS_ORIGINS ??
+    'https://xFile.julylun.io.vn,https://xfile.julylun.io.vn,http://localhost:3000'
+  )
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  app.enableCors({
+    origin: allowedOrigins,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    credentials: true,
+  });
+
   // Kích hoạt ValidationPipe tự động kiểm tra DTO
   app.useGlobalPipes(
     new ValidationPipe({

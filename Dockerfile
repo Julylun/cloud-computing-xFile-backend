@@ -19,12 +19,13 @@ COPY prisma7.config.ts ./
 COPY src ./src/
 
 # Generate Prisma client directly into src/generated/prisma
-RUN npx prisma generate
+RUN npx prisma generate --config ./prisma7.config.ts
 
 # Compile TypeScript application into dist/
 RUN npm run build
 
 # Remove development dependencies to keep production footprint minimal
+# (prisma & dotenv stay in dependencies for startup prisma migrate deploy)
 RUN npm prune --omit=dev
 
 # -------------------------------------------------------------
@@ -56,7 +57,7 @@ COPY --chown=node:node --from=builder /app/src/generated ./src/generated
 
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD curl -f http://localhost:3000/health || exit 1
 
-CMD ["node", "dist/main.js"]
+CMD ["sh", "-c", "if [ \"${RUN_MIGRATIONS:-true}\" = \"true\" ]; then ./node_modules/.bin/prisma migrate deploy --config ./prisma7.config.ts; fi && exec node dist/main.js"]
