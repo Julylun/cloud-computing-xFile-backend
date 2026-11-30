@@ -9,5 +9,9 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.spec.ts'],
+    env: {
+      JWT_SECRET: 'test-jwt-secret-for-vitest-runs',
+      DATABASE_URL: 'postgresql://user:pass@localhost:5432/test?sslmode=disable',
+    },
   },
 });
