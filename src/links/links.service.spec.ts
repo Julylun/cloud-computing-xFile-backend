@@ -13,6 +13,7 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
   let service: LinksService;
   let prismaMock: any;
   let storageMock: any;
+  let shareNotificationMock: any;
 
   beforeEach(() => {
     prismaMock = {
@@ -39,6 +40,11 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
         delete: vi.fn().mockResolvedValue({}),
       },
       user: {
+        findUnique: vi.fn().mockResolvedValue({
+          display_name: 'Owner User',
+          email: 'owner@example.com',
+          username: 'owner',
+        }),
         update: vi.fn().mockResolvedValue({}),
       },
       teamMember: {
@@ -65,7 +71,11 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
       deleteFile: vi.fn().mockResolvedValue(undefined),
     };
 
-    service = new LinksService(prismaMock, storageMock);
+    shareNotificationMock = {
+      sendFileSharedNotification: vi.fn().mockResolvedValue(undefined),
+    };
+
+    service = new LinksService(prismaMock, storageMock, shareNotificationMock);
   });
 
   describe('createLink (User)', () => {
@@ -206,6 +216,112 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
       ).rejects.toBeInstanceOf(ForbiddenException);
 
       expect(prismaMock.link.create).not.toHaveBeenCalled();
+    });
+
+    it('gửi email thông báo kèm link URL-encoded khi share riêng cho email', async () => {
+      const mockFile = {
+        id: 10,
+        owner_id: 1,
+        original_name: 'bao_cao.pdf',
+        size_bytes: BigInt(2048),
+        mime_type: 'application/pdf',
+        storage_key: '1/uuid/bao_cao.pdf',
+        created_at: new Date(),
+      };
+      prismaMock.file.findFirst.mockResolvedValue(mockFile);
+      prismaMock.link.create.mockResolvedValue({
+        id: 15,
+        file_id: 10,
+        slug: '1/files/share-email',
+        title: 'Báo cáo tài chính',
+        access_mode: LinkAccessMode.public,
+        status: LinkStatus.active,
+        expiry_mode: ExpiryMode.none,
+        expires_at: null,
+        max_access_count: null,
+        access_count: 0,
+        download_count: 0,
+        created_at: new Date(),
+        link_teams: [],
+        link_email_allowlist: [{ email: 'friend@example.com' }],
+        file: mockFile,
+      });
+
+      const res = await service.createLink(
+        1,
+        {
+          file_id: 10,
+          custom_slug: 'share-email',
+          allowed_emails: ['Friend@Example.com'],
+        },
+        'https://xfile.julylun.io.vn',
+      );
+
+      expect(res.share_url).toBe(
+        'https://xfile.julylun.io.vn/g/15?path=%2F1%2Ffiles%2Fshare-email',
+      );
+      expect(shareNotificationMock.sendFileSharedNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipientEmails: ['friend@example.com'],
+          shareUrl: 'https://xfile.julylun.io.vn/g/15?path=%2F1%2Ffiles%2Fshare-email',
+          fileName: 'Báo cáo tài chính',
+        }),
+      );
+    });
+
+    it('gửi email thông báo tới các thành viên trong team khi share qua team', async () => {
+      const mockFile = {
+        id: 10,
+        owner_id: 1,
+        original_name: 'tai_lieu.pdf',
+        size_bytes: BigInt(4096),
+        mime_type: 'application/pdf',
+        storage_key: '1/uuid/tai_lieu.pdf',
+        created_at: new Date(),
+      };
+      prismaMock.file.findFirst.mockResolvedValue(mockFile);
+      prismaMock.teamMember.findMany
+        .mockResolvedValueOnce([{ team_id: 2 }])
+        .mockResolvedValueOnce([
+          { user_id: 1, user: { email: 'owner@example.com' } },
+          { user_id: 2, user: { email: 'member1@example.com' } },
+          { user_id: 3, user: { email: 'member2@example.com' } },
+        ]);
+      prismaMock.link.create.mockResolvedValue({
+        id: 22,
+        file_id: 10,
+        slug: '1/files/team-doc',
+        title: 'Tài liệu nhóm',
+        access_mode: LinkAccessMode.public,
+        status: LinkStatus.active,
+        expiry_mode: ExpiryMode.none,
+        expires_at: null,
+        max_access_count: null,
+        access_count: 0,
+        download_count: 0,
+        created_at: new Date(),
+        link_teams: [{ team: { id: 2, name: 'Team Cloud' } }],
+        link_email_allowlist: [],
+        file: mockFile,
+      });
+
+      await service.createLink(
+        1,
+        {
+          file_id: 10,
+          custom_slug: 'team-doc',
+          team_ids: [2],
+        },
+        'https://xfile.julylun.io.vn',
+      );
+
+      expect(shareNotificationMock.sendFileSharedNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipientEmails: ['member1@example.com', 'member2@example.com'],
+          teamNames: ['Team Cloud'],
+          shareUrl: 'https://xfile.julylun.io.vn/g/22?path=%2F1%2Ffiles%2Fteam-doc',
+        }),
+      );
     });
   });
 
@@ -453,6 +569,78 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
           visitor_hash: expect.any(String),
         },
       });
+    });
+
+    it('chủ file được tải không giới hạn kể cả khi đã đạt max_access_count và không làm tăng download_count', async () => {
+      prismaMock.link.findFirst.mockResolvedValue({
+        id: 1,
+        slug: '1/files/limited',
+        status: LinkStatus.active,
+        expires_at: null,
+        max_access_count: 2,
+        download_count: 2,
+        access_mode: LinkAccessMode.public,
+        link_teams: [],
+        link_email_allowlist: [],
+        file: {
+          id: 10,
+          owner_id: 1,
+          storage_key: '1/uuid/file.pdf',
+          original_name: 'file.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: BigInt(100),
+        },
+      });
+
+      const ownerUser = {
+        id: 1,
+        email: 'owner@example.com',
+        username: 'owner',
+        display_name: 'Owner',
+      };
+
+      const res = await service.downloadLink(1, 'limited', ownerUser);
+
+      expect(res.originalName).toBe('file.pdf');
+      expect(prismaMock.link.update).not.toHaveBeenCalled();
+      expect(prismaMock.linkAnalyticsEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('chủ file vẫn xem được thông tin link công khai ngay cả khi link đã đạt giới hạn lượt tải', async () => {
+      prismaMock.link.findFirst.mockResolvedValue({
+        id: 1,
+        slug: '1/files/limited',
+        title: 'Limited file',
+        status: LinkStatus.active,
+        expiry_mode: ExpiryMode.access_count,
+        expires_at: null,
+        max_access_count: 1,
+        access_count: 1,
+        download_count: 1,
+        access_mode: LinkAccessMode.public,
+        created_at: new Date(),
+        link_teams: [],
+        link_email_allowlist: [],
+        file: {
+          id: 10,
+          owner_id: 1,
+          storage_key: '1/uuid/file.pdf',
+          original_name: 'file.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: BigInt(100),
+          created_at: new Date(),
+        },
+      });
+
+      const ownerUser = {
+        id: 1,
+        email: 'owner@example.com',
+        username: 'owner',
+        display_name: 'Owner',
+      };
+
+      const res = await service.getPublicLink(1, 'limited', ownerUser);
+      expect(res.id).toBe(1);
     });
   });
 

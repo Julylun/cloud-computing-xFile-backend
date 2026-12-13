@@ -30,6 +30,7 @@ import type { Response } from 'express';
 import * as fs from 'node:fs';
 import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/jwt-auth.guard.js';
 import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard.js';
+import { resolveFrontendBaseUrl } from '../common/share-url.util.js';
 import { CreateLinkDto } from './dto/create-link.dto.js';
 import { LinkResponseDto } from './dto/link-response.dto.js';
 import { LinkAnalyticsResponseDto } from './dto/link-analytics-response.dto.js';
@@ -112,7 +113,7 @@ export class LinksController {
     @Req() req: AuthenticatedRequest,
     @Body() dto: CreateLinkDto,
   ): Promise<LinkResponseDto> {
-    return this.linksService.createLink(req.user.id, dto);
+    return this.linksService.createLink(req.user.id, dto, resolveFrontendBaseUrl(req));
   }
 
   /**
@@ -131,7 +132,7 @@ export class LinksController {
     type: [LinkResponseDto],
   })
   async getMyLinks(@Req() req: AuthenticatedRequest): Promise<LinkResponseDto[]> {
-    return this.linksService.getMyLinks(req.user.id);
+    return this.linksService.getMyLinks(req.user.id, resolveFrontendBaseUrl(req));
   }
 
   /**
@@ -169,6 +170,7 @@ export class LinksController {
       slug,
       req.user,
       req.headers['x-analytics-visitor-id'] as string | undefined,
+      resolveFrontendBaseUrl(req),
     );
   }
 
@@ -287,7 +289,7 @@ export class LinksController {
     @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
   ): Promise<LinkResponseDto> {
-    return this.linksService.getMyLinkDetail(req.user.id, id);
+    return this.linksService.getMyLinkDetail(req.user.id, id, resolveFrontendBaseUrl(req));
   }
 
   /**
