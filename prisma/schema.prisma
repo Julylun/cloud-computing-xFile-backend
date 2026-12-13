@@ -50,6 +50,25 @@ enum TeamRole {
   member
 }
 
+enum NotificationType {
+  welcome
+  team_invite
+  team_joined
+  file_shared
+  team_file_shared
+  link_expiring
+
+  @@map("notification_type")
+}
+
+enum TeamInvitationStatus {
+  pending
+  accepted
+  declined
+
+  @@map("team_invitation_status")
+}
+
 // ─────────────────────────────────────────────────────────────
 // 5.1 users — Tài khoản (A1, A3, A4, C3)
 // ─────────────────────────────────────────────────────────────
@@ -69,6 +88,9 @@ model User {
   password_reset_tokens PasswordResetToken[]
   team_members          TeamMember[]
   owned_teams           Team[]               @relation("TeamOwner")
+  sent_invitations      TeamInvitation[]     @relation("TeamInviter")
+  received_invitations  TeamInvitation[]     @relation("TeamInvitee")
+  notifications         Notification[]
   files                 File[]
   status     UserStatus @default(pending)
   email_verifications EmailVerification[]
@@ -123,9 +145,11 @@ model Team {
   created_at DateTime  @default(now()) @db.Timestamptz(6)
   updated_at DateTime  @updatedAt @db.Timestamptz(6)
 
-  owner        User         @relation("TeamOwner", fields: [owner_id], references: [id])
-  team_members TeamMember[]
-  link_teams   LinkTeam[]
+  owner            User             @relation("TeamOwner", fields: [owner_id], references: [id])
+  team_members     TeamMember[]
+  team_invitations TeamInvitation[]
+  link_teams       LinkTeam[]
+  notifications    Notification[]
 
   @@map("teams")
 }
@@ -195,6 +219,7 @@ model Link {
   link_teams           LinkTeam[]
   link_email_allowlist LinkEmailAllowlist[]
   analytics_events     LinkAnalyticsEvent[]
+  notifications        Notification[]
 
   @@index([file_id])
   @@index([status])
@@ -269,4 +294,49 @@ enum UserStatus {
   pending
   active
   banned
+}
+
+model TeamInvitation {
+  id         Int                  @id @default(autoincrement())
+  team_id    Int
+  inviter_id Int
+  invitee_id Int
+  role       TeamRole             @default(member)
+  status     TeamInvitationStatus @default(pending)
+  created_at DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at DateTime             @updatedAt @db.Timestamptz(6)
+
+  team          Team           @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  inviter       User           @relation("TeamInviter", fields: [inviter_id], references: [id], onDelete: Cascade)
+  invitee       User           @relation("TeamInvitee", fields: [invitee_id], references: [id], onDelete: Cascade)
+  notifications Notification[]
+
+  @@index([team_id, invitee_id, status])
+  @@index([invitee_id, status])
+  @@map("team_invitations")
+}
+
+model Notification {
+  id            Int              @id @default(autoincrement())
+  user_id       Int
+  type          NotificationType
+  title         String
+  message       String
+  is_read       Boolean          @default(false)
+  read_at       DateTime?        @db.Timestamptz(6)
+  action_url    String?
+  team_id       Int?
+  link_id       Int?
+  invitation_id Int?
+  dedupe_key    String?          @unique
+  created_at    DateTime         @default(now()) @db.Timestamptz(6)
+
+  user       User            @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  team       Team?           @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  link       Link?           @relation(fields: [link_id], references: [id], onDelete: Cascade)
+  invitation TeamInvitation? @relation(fields: [invitation_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, is_read, created_at])
+  @@index([user_id, created_at])
+  @@map("notifications")
 }

@@ -11,6 +11,7 @@ import { StorageModule } from './storage/storage.module.js';
 import { LinksModule } from './links/links.module.js';
 import { FilesModule } from './files/files.module.js';
 import { MailModule } from './mail/mail.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 import { TeamsModule } from './teams/teams.module.js';
 
 @Module({
@@ -26,6 +27,7 @@ import { TeamsModule } from './teams/teams.module.js';
     MailModule,
     StorageModule,
     AuthModule,
+    NotificationsModule,
     HealthModule,
     TodosModule,
     UsersModule,

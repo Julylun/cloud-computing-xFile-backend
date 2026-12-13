@@ -12,6 +12,7 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
   let prismaMock: any;
   let linksMock: any;
   let shareNotificationMock: any;
+  let notificationsMock: any;
 
   const teamFixture = (overrides: Record<string, unknown> = {}) => ({
     id: 1,
@@ -48,6 +49,10 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
         create: vi.fn().mockResolvedValue({}),
         delete: vi.fn().mockResolvedValue({}),
       },
+      teamInvitation: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({ id: 55 }),
+      },
       user: {
         findFirst: vi.fn(),
       },
@@ -77,7 +82,12 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
       sendFileSharedNotification: vi.fn().mockResolvedValue(undefined),
     };
 
-    service = new TeamsService(prismaMock, linksMock, shareNotificationMock);
+    notificationsMock = {
+      createTeamInviteNotification: vi.fn().mockResolvedValue(undefined),
+      createFileSharedNotifications: vi.fn().mockResolvedValue(undefined),
+    };
+
+    service = new TeamsService(prismaMock, linksMock, shareNotificationMock, notificationsMock);
   });
 
   describe('createTeam (D1)', () => {
@@ -169,15 +179,31 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
   });
 
   describe('addMember (D3)', () => {
-    it('thêm thành viên đã có tài khoản active', async () => {
+    it('gửi lời mời tham gia nhóm và thông báo cho thành viên được mời (cần accept mới vào nhóm)', async () => {
       prismaMock.team.findFirst.mockResolvedValue(teamFixture());
       prismaMock.user.findFirst.mockResolvedValue({ id: 3 });
 
       await service.addMember(1, 1, { email: 'new@example.com' });
 
-      expect(prismaMock.teamMember.create).toHaveBeenCalledWith({
-        data: { team_id: 1, user_id: 3, role: TeamRole.member },
+      expect(prismaMock.teamInvitation.create).toHaveBeenCalledWith({
+        data: {
+          team_id: 1,
+          inviter_id: 1,
+          invitee_id: 3,
+          role: TeamRole.member,
+          status: 'pending',
+        },
       });
+      expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
+      expect(notificationsMock.createTeamInviteNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          invitationId: 55,
+          teamId: 1,
+          teamName: 'Nhóm đồ án A',
+          inviteeId: 3,
+          role: TeamRole.member,
+        }),
+      );
     });
 
     it('không cho gán role owner qua API thêm thành viên', async () => {
@@ -464,6 +490,15 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
         expect.objectContaining({
           recipientEmails: ['member@example.com'],
           teamNames: ['Nhóm đồ án A'],
+          shareUrl: 'https://xfile.julylun.io.vn/g/10?path=%2F1%2Ffiles%2Fbao-cao',
+        }),
+      );
+      expect(notificationsMock.createFileSharedNotifications).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipientUserIds: [2],
+          teamId: 1,
+          teamNames: ['Nhóm đồ án A'],
+          linkId: 10,
           shareUrl: 'https://xfile.julylun.io.vn/g/10?path=%2F1%2Ffiles%2Fbao-cao',
         }),
       );

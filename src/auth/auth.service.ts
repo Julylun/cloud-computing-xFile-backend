@@ -4,9 +4,11 @@ import {
     Injectable,
     ForbiddenException,
     NotFoundException,
+    Optional,
     UnauthorizedException
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { RegisterResponseDto } from './dto/register-response.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
@@ -29,6 +31,8 @@ export class AuthService {
         private prisma: PrismaService,
         private mailer: MailerService,
         private jwt: JwtService,
+        @Optional()
+        private notificationsService?: NotificationsService,
     ) { }
 
     async register(dto: RegisterDto): Promise<RegisterResponseDto> {
@@ -65,6 +69,7 @@ export class AuthService {
                 },
             });
 
+            await this.notificationsService?.createWelcomeNotification(user.id, user.display_name);
             await this.sendOtp(user.email, otp);
             return user;
         } catch (e: any) {
@@ -85,6 +90,7 @@ export class AuthService {
             select: {
                 id: true,
                 email: true,
+                display_name: true,
             },
         });
 
@@ -136,6 +142,8 @@ export class AuthService {
                 }
             })
         ]);
+
+        await this.notificationsService?.createWelcomeNotification(user.id, user.display_name);
 
         return {
             id: user.id,

@@ -18,6 +18,7 @@ import {
   resolveFrontendBaseUrl,
 } from '../common/share-url.util.js';
 import { ShareNotificationService } from '../mail/share-notification.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StorageService } from '../storage/storage.service.js';
 import { CreateLinkDto } from './dto/create-link.dto.js';
@@ -39,6 +40,8 @@ export class LinksService {
     private readonly storageService: StorageService,
     @Optional()
     private readonly shareNotificationService?: ShareNotificationService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   /**
@@ -231,6 +234,7 @@ export class LinksService {
     const shareUrl = buildShareUrl(baseUrl, createdLink.id, createdLink.slug);
 
     await this.notifyRecipientsForNewLink({
+      linkId: createdLink.id,
       sharerId: userId,
       teamIds: dto.team_ids ?? [],
       teamNames: createdLink.link_teams
@@ -961,6 +965,7 @@ export class LinksService {
   }
 
   private async notifyRecipientsForNewLink(input: {
+    linkId: number;
     sharerId: number;
     teamIds: number[];
     teamNames?: string[];
@@ -972,13 +977,14 @@ export class LinksService {
     expiresAt: Date | null;
     maxAccessCount: number | null;
   }): Promise<void> {
-    if (!this.shareNotificationService) {
+    if (!this.shareNotificationService && !this.notificationsService) {
       return;
     }
 
     const recipients = new Set<string>(
       input.allowedEmails.map((email) => email.trim().toLowerCase()).filter(Boolean),
     );
+    const teamRecipientUserIds = new Set<number>();
 
     if (input.teamIds.length > 0) {
       const teamMembers = await this.prisma.teamMember.findMany({
@@ -996,13 +1002,41 @@ export class LinksService {
       });
 
       for (const member of teamMembers) {
-        if (member.user_id !== input.sharerId && member.user?.email) {
-          recipients.add(member.user.email.trim().toLowerCase());
+        if (member.user_id !== input.sharerId) {
+          teamRecipientUserIds.add(member.user_id);
+          if (member.user?.email) {
+            recipients.add(member.user.email.trim().toLowerCase());
+          }
         }
       }
     }
 
-    if (recipients.size === 0) {
+    const directRecipientUserIds = new Set<number>();
+    if (
+      this.notificationsService &&
+      input.allowedEmails.length > 0 &&
+      typeof this.prisma.user?.findMany === 'function'
+    ) {
+      const matchedUsers = await this.prisma.user.findMany({
+        where: {
+          email: { in: input.allowedEmails },
+          deleted_at: null,
+          status: 'active',
+        },
+        select: { id: true },
+      });
+      for (const matched of matchedUsers) {
+        if (matched.id !== input.sharerId && !teamRecipientUserIds.has(matched.id)) {
+          directRecipientUserIds.add(matched.id);
+        }
+      }
+    }
+
+    if (
+      recipients.size === 0 &&
+      teamRecipientUserIds.size === 0 &&
+      directRecipientUserIds.size === 0
+    ) {
       return;
     }
 
@@ -1013,19 +1047,45 @@ export class LinksService {
             select: { display_name: true, email: true, username: true },
           })
         : null;
+    const sharerName = sharer?.display_name || sharer?.username || 'Một thành viên xFile';
 
-    await this.shareNotificationService.sendFileSharedNotification({
-      recipientEmails: [...recipients],
-      sharerName: sharer?.display_name || sharer?.username || 'Một thành viên xFile',
-      sharerEmail: sharer?.email,
-      fileName: input.fileName,
-      fileSizeBytes: input.fileSizeBytes,
-      shareUrl: input.shareUrl,
-      teamNames: input.teamNames,
-      accessMode: input.accessMode,
-      expiresAt: input.expiresAt,
-      maxAccessCount: input.maxAccessCount,
-    });
+    if (this.shareNotificationService && recipients.size > 0) {
+      await this.shareNotificationService.sendFileSharedNotification({
+        recipientEmails: [...recipients],
+        sharerName,
+        sharerEmail: sharer?.email,
+        fileName: input.fileName,
+        fileSizeBytes: input.fileSizeBytes,
+        shareUrl: input.shareUrl,
+        teamNames: input.teamNames,
+        accessMode: input.accessMode,
+        expiresAt: input.expiresAt,
+        maxAccessCount: input.maxAccessCount,
+      });
+    }
+
+    if (this.notificationsService) {
+      if (teamRecipientUserIds.size > 0) {
+        await this.notificationsService.createFileSharedNotifications({
+          recipientUserIds: [...teamRecipientUserIds],
+          sharerName,
+          fileName: input.fileName,
+          linkId: input.linkId,
+          shareUrl: input.shareUrl,
+          teamId: input.teamIds.length === 1 ? input.teamIds[0] : undefined,
+          teamNames: input.teamNames,
+        });
+      }
+      if (directRecipientUserIds.size > 0) {
+        await this.notificationsService.createFileSharedNotifications({
+          recipientUserIds: [...directRecipientUserIds],
+          sharerName,
+          fileName: input.fileName,
+          linkId: input.linkId,
+          shareUrl: input.shareUrl,
+        });
+      }
+    }
   }
 
   /**

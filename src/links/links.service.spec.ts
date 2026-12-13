@@ -14,6 +14,7 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
   let prismaMock: any;
   let storageMock: any;
   let shareNotificationMock: any;
+  let notificationsMock: any;
 
   beforeEach(() => {
     prismaMock = {
@@ -45,6 +46,7 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
           email: 'owner@example.com',
           username: 'owner',
         }),
+        findMany: vi.fn().mockResolvedValue([{ id: 4 }]),
         update: vi.fn().mockResolvedValue({}),
       },
       teamMember: {
@@ -75,7 +77,11 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
       sendFileSharedNotification: vi.fn().mockResolvedValue(undefined),
     };
 
-    service = new LinksService(prismaMock, storageMock, shareNotificationMock);
+    notificationsMock = {
+      createFileSharedNotifications: vi.fn().mockResolvedValue(undefined),
+    };
+
+    service = new LinksService(prismaMock, storageMock, shareNotificationMock, notificationsMock);
   });
 
   describe('createLink (User)', () => {
@@ -267,6 +273,13 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
           fileName: 'Báo cáo tài chính',
         }),
       );
+      expect(notificationsMock.createFileSharedNotifications).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipientUserIds: [4],
+          linkId: 15,
+          shareUrl: 'https://xfile.julylun.io.vn/g/15?path=%2F1%2Ffiles%2Fshare-email',
+        }),
+      );
     });
 
     it('gửi email thông báo tới các thành viên trong team khi share qua team', async () => {
@@ -319,6 +332,15 @@ describe('LinksService - Mô hình 1 File N Links & Guest Upload', () => {
         expect.objectContaining({
           recipientEmails: ['member1@example.com', 'member2@example.com'],
           teamNames: ['Team Cloud'],
+          shareUrl: 'https://xfile.julylun.io.vn/g/22?path=%2F1%2Ffiles%2Fteam-doc',
+        }),
+      );
+      expect(notificationsMock.createFileSharedNotifications).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipientUserIds: [2, 3],
+          teamId: 2,
+          teamNames: ['Team Cloud'],
+          linkId: 22,
           shareUrl: 'https://xfile.julylun.io.vn/g/22?path=%2F1%2Ffiles%2Fteam-doc',
         }),
       );
