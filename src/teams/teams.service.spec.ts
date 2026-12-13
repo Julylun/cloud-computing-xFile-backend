@@ -11,6 +11,7 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
   let service: TeamsService;
   let prismaMock: any;
   let linksMock: any;
+  let shareNotificationMock: any;
 
   const teamFixture = (overrides: Record<string, unknown> = {}) => ({
     id: 1,
@@ -72,7 +73,11 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
       }),
     };
 
-    service = new TeamsService(prismaMock, linksMock);
+    shareNotificationMock = {
+      sendFileSharedNotification: vi.fn().mockResolvedValue(undefined),
+    };
+
+    service = new TeamsService(prismaMock, linksMock, shareNotificationMock);
   });
 
   describe('createTeam (D1)', () => {
@@ -435,18 +440,33 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
       await expect(service.getTeamLinks(999, 1)).rejects.toBeInstanceOf(ForbiddenException);
     });
 
-    it('chia sẻ link thành công vào team', async () => {
+    it('chia sẻ link thành công vào team và gửi email thông báo tới thành viên team', async () => {
       prismaMock.team.findFirst.mockResolvedValue(teamFixture());
       prismaMock.link.findFirst.mockResolvedValue(linkFixture());
       prismaMock.linkTeam.findUnique.mockResolvedValue(null);
       prismaMock.linkTeam.create.mockResolvedValue({});
 
-      const result = await service.shareLinkToTeam(1, 1, { link_id: 10 });
+      const result = await service.shareLinkToTeam(
+        1,
+        1,
+        { link_id: 10 },
+        'https://xfile.julylun.io.vn',
+      );
 
       expect(result.id).toBe(10);
+      expect(result.full_url).toBe(
+        'https://xfile.julylun.io.vn/g/10?path=%2F1%2Ffiles%2Fbao-cao',
+      );
       expect(prismaMock.linkTeam.create).toHaveBeenCalledWith({
         data: { link_id: 10, team_id: 1 },
       });
+      expect(shareNotificationMock.sendFileSharedNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipientEmails: ['member@example.com'],
+          teamNames: ['Nhóm đồ án A'],
+          shareUrl: 'https://xfile.julylun.io.vn/g/10?path=%2F1%2Ffiles%2Fbao-cao',
+        }),
+      );
     });
 
     it('gỡ link khỏi team thành công bởi chủ link', async () => {
@@ -483,13 +503,15 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
         link: linkFixture(),
       });
 
-      const qr = await service.getTeamLinkQr(2, 1, 10);
+      const qr = await service.getTeamLinkQr(2, 1, 10, 'https://xfile.julylun.io.vn');
 
       expect(qr.team_id).toBe(1);
       expect(qr.link_id).toBe(10);
       expect(qr.qr_code).toMatch(/^data:image\/png;base64,/);
-      expect(qr.share_url).toContain('1/files/bao-cao');
-      expect(qr.download_url).toContain('1/files/bao-cao/download');
+      expect(qr.share_url).toBe('https://xfile.julylun.io.vn/g/10?path=%2F1%2Ffiles%2Fbao-cao');
+      expect(qr.download_url).toBe(
+        'https://xfile.julylun.io.vn/api/backend/1/files/bao-cao/download',
+      );
     });
 
     it('thành viên lấy buffer ảnh PNG của mã QR thành công', async () => {
@@ -536,6 +558,22 @@ describe('TeamsService - Quản lý team (D1-D3)', () => {
       const currentUser = { id: 2, email: 'member@example.com', display_name: 'Member' };
       const dto = {
         qr_content: 'http://192.168.1.9:3000/21/files/bao-cao/download',
+      };
+
+      await service.downloadByQr(currentUser, dto);
+
+      expect(linksMock.downloadLink).toHaveBeenCalledWith(
+        '21',
+        'bao-cao',
+        currentUser,
+        undefined,
+      );
+    });
+
+    it('tải file thành công khi QR content là link FE dạng /g/<id>?path=... đã URL-encode', async () => {
+      const currentUser = { id: 2, email: 'member@example.com', display_name: 'Member' };
+      const dto = {
+        qr_content: 'https://xfile.julylun.io.vn/g/10?path=%2F21%2Ffiles%2Fbao-cao',
       };
 
       await service.downloadByQr(currentUser, dto);

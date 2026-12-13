@@ -4,11 +4,19 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import QRCode from 'qrcode';
 import type { AuthenticatedUser } from '../auth/jwt-auth.guard.js';
+import {
+  buildDownloadUrl,
+  buildShareUrl,
+  resolveApiBaseUrl,
+  resolveFrontendBaseUrl,
+} from '../common/share-url.util.js';
 import { ExpiryMode, LinkStatus, TeamRole } from '../generated/prisma/enums.js';
 import { LinksService } from '../links/links.service.js';
+import { ShareNotificationService } from '../mail/share-notification.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AddMemberDto } from './dto/add-member.dto.js';
 import { CreateTeamDto } from './dto/create-team.dto.js';
@@ -38,7 +46,10 @@ type TeamWithMembers = {
 export class TeamsService {
   constructor(
     private readonly prisma: PrismaService,
+    @Optional()
     private readonly linksService?: LinksService,
+    @Optional()
+    private readonly shareNotificationService?: ShareNotificationService,
   ) {}
 
   /**
@@ -394,7 +405,7 @@ export class TeamsService {
   async getTeamLinks(
     userId: number,
     teamId: number,
-    baseUrl = 'http://localhost:3000',
+    baseUrl = resolveFrontendBaseUrl(),
   ): Promise<TeamLinkResponseDto[]> {
     const team = await this.findTeamOrThrow(teamId);
     this.assertIsMember(team, userId);
@@ -442,7 +453,7 @@ export class TeamsService {
         expires_at: link.expires_at,
         status: link.status,
         download_count: link.download_count,
-        full_url: `${baseUrl}/${link.slug}`,
+        full_url: buildShareUrl(baseUrl, link.id, link.slug),
         file: {
           id: file.id,
           original_name: file.original_name,
@@ -468,7 +479,7 @@ export class TeamsService {
     userId: number,
     teamId: number,
     dto: ShareLinkTeamDto,
-    baseUrl = 'http://localhost:3000',
+    baseUrl = resolveFrontendBaseUrl(),
   ): Promise<TeamLinkResponseDto> {
     const team = await this.findTeamOrThrow(teamId);
     const callerMember = this.assertIsMember(team, userId);
@@ -540,6 +551,27 @@ export class TeamsService {
       },
     });
 
+    const shareUrl = buildShareUrl(baseUrl, link.id, link.slug);
+    const recipientEmails = team.team_members
+      .filter((member) => member.user_id !== userId && Boolean(member.user?.email))
+      .map((member) => member.user.email);
+
+    if (this.shareNotificationService && recipientEmails.length > 0) {
+      const sharer = callerMember.user;
+      await this.shareNotificationService.sendFileSharedNotification({
+        recipientEmails,
+        sharerName: sharer?.display_name || sharer?.username || 'Một thành viên xFile',
+        sharerEmail: sharer?.email,
+        fileName: link.title || link.file.original_name,
+        fileSizeBytes: link.file.size_bytes,
+        shareUrl,
+        teamNames: [team.name],
+        accessMode: link.access_mode,
+        expiresAt: link.expires_at,
+        maxAccessCount: link.max_access_count,
+      });
+    }
+
     const file = link.file;
     const uploader = file.owner ?? {
       id: 0,
@@ -556,7 +588,7 @@ export class TeamsService {
       expires_at: link.expires_at,
       status: link.status,
       download_count: link.download_count,
-      full_url: `${baseUrl}/${link.slug}`,
+      full_url: shareUrl,
       file: {
         id: file.id,
         original_name: file.original_name,
@@ -634,7 +666,8 @@ export class TeamsService {
     userId: number,
     teamId: number,
     linkId: number,
-    baseUrl = 'http://localhost:3000',
+    baseUrl = resolveFrontendBaseUrl(),
+    downloadBaseUrl = resolveApiBaseUrl(undefined, baseUrl),
   ): Promise<TeamQrResponseDto> {
     const team = await this.findTeamOrThrow(teamId);
     this.assertIsMember(team, userId);
@@ -655,8 +688,8 @@ export class TeamsService {
       throw new NotFoundException('Không tìm thấy link này trong danh sách chia sẻ của team');
     }
 
-    const shareUrl = `${baseUrl}/${linkTeam.link.slug}`;
-    const downloadUrl = `${baseUrl}/${linkTeam.link.slug}/download`;
+    const shareUrl = buildShareUrl(baseUrl, linkTeam.link.id, linkTeam.link.slug);
+    const downloadUrl = buildDownloadUrl(downloadBaseUrl, linkTeam.link.slug);
     const qrCodeDataUrl = await QRCode.toDataURL(shareUrl, {
       width: 320,
       margin: 2,
@@ -684,7 +717,7 @@ export class TeamsService {
     userId: number,
     teamId: number,
     linkId: number,
-    baseUrl = 'http://localhost:3000',
+    baseUrl = resolveFrontendBaseUrl(),
   ): Promise<Buffer> {
     const team = await this.findTeamOrThrow(teamId);
     this.assertIsMember(team, userId);
@@ -705,7 +738,7 @@ export class TeamsService {
       throw new NotFoundException('Không tìm thấy link này trong danh sách chia sẻ của team');
     }
 
-    const shareUrl = `${baseUrl}/${linkTeam.link.slug}`;
+    const shareUrl = buildShareUrl(baseUrl, linkTeam.link.id, linkTeam.link.slug);
     return QRCode.toBuffer(shareUrl, {
       width: 320,
       margin: 2,
@@ -743,21 +776,39 @@ export class TeamsService {
     }
 
     let clean = qrContent.trim();
-    // Bỏ hậu tố /download nếu có
-    clean = clean.replace(/\/download\/?$/i, '');
 
-    // Nếu là full URL thì trích xuất phần đường dẫn pathname
+    // Nếu là full URL thì ưu tiên đọc query param ?path=... (link trang chia sẻ FE) hoặc pathname
     try {
       if (/^https?:\/\//i.test(clean)) {
         const url = new URL(clean);
-        clean = url.pathname;
+        const queryPath = url.searchParams.get('path');
+        clean = queryPath ? queryPath : url.pathname;
+      } else if (clean.includes('?')) {
+        const dummy = new URL(clean.startsWith('/') ? `https://xfile.local${clean}` : `https://xfile.local/${clean}`);
+        const queryPath = dummy.searchParams.get('path');
+        if (queryPath) {
+          clean = queryPath;
+        }
       }
     } catch {
       // Giữ nguyên clean nếu URL parse không thành công
     }
 
+    // Giải mã URL-encoded nếu cần
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {
+      // Giữ nguyên nếu chuỗi không phải URI encoded hợp lệ
+    }
+
+    // Bỏ hậu tố /download nếu có
+    clean = clean.replace(/\/download\/?$/i, '');
+
+    // Bỏ tiền tố /api/backend hoặc /links nếu quét từ URL proxy/API
+    clean = clean.replace(/^\/?(api\/backend\/|links\/)/i, '');
+
     // Bỏ dấu / ở đầu
-    clean = clean.replace(/^\//, '');
+    clean = clean.replace(/^\/+/, '');
 
     // Khớp mẫu: <userId>/files/<slug> hoặc guess/files/<uuid>
     const match = clean.match(/^([^\/]+)\/files\/(.+)$/);
