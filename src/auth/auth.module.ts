@@ -2,8 +2,8 @@ import { Module } from "@nestjs/common";
 import { AuthController } from "./auth.controller.js";
 import { AuthService } from "./auth.service.js";
 import { AuthCleanupService } from "./auth-cleanup.service.js";
-import { MailerModule } from '@nestjs-modules/mailer';
 import { JwtModule } from '@nestjs/jwt';
+import { MailModule } from '../mail/mail.module.js';
 import { JwtAuthGuard } from "./jwt-auth.guard.js";
 import { OptionalJwtAuthGuard } from "./optional-jwt-auth.guard.js";
 
@@ -15,20 +15,7 @@ if (!jwtSecret) {
 
 @Module({
     imports: [
-        MailerModule.forRoot({
-            transport: {
-                host: process.env.SMTP_HOST,
-                port: Number(process.env.SMTP_PORT ?? 587),
-                secure: process.env.SMTP_SECURE === 'true',
-                auth: {
-                    user: process.env.SMTP_USER,
-                    pass: process.env.SMTP_PASS,
-                },
-            },
-            defaults: {
-                from: process.env.MAIL_FROM,
-            },
-        }),
+        MailModule,
         JwtModule.register({
             secret: jwtSecret,
             signOptions: {
@@ -48,6 +35,7 @@ if (!jwtSecret) {
         JwtAuthGuard,
         OptionalJwtAuthGuard,
         JwtModule,
+        MailModule,
     ],
 })
 export class AuthModule {}
