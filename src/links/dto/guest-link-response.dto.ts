@@ -24,6 +24,11 @@ export class GuestLinkResponseDto {
   @ApiProperty({ example: '/guess/files/e4b1c7a2-9b21-4f76-8f3b-6f8e71b2d3e4' })
   share_path: string;
 
+  @ApiProperty({
+    example: 'https://xfile.julylun.io.vn/g/e4b1c7a2-9b21-4f76-8f3b-6f8e71b2d3e4?path=%2Fguess%2Ffiles%2Fe4b1c7a2-9b21-4f76-8f3b-6f8e71b2d3e4',
+  })
+  share_url: string;
+
   @ApiProperty({ example: 'guess/files/e4b1c7a2-9b21-4f76-8f3b-6f8e71b2d3e4' })
   slug: string;
 

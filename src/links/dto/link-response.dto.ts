@@ -51,8 +51,14 @@ export class LinkResponseDto {
   @ApiPropertyOptional({ example: 5, description: 'Số lần tải tối đa K lần' })
   max_access_count: number | null;
 
-  @ApiProperty({ example: '/1/files/nhom-a', description: 'Đường dẫn chia sẻ link' })
+  @ApiProperty({ example: '/1/files/nhom-a', description: 'Đường dẫn chia sẻ link (URL-encoded)' })
   share_path: string;
+
+  @ApiPropertyOptional({
+    example: 'https://xfile.julylun.io.vn/g/1?path=%2F1%2Ffiles%2Fnhom-a',
+    description: 'Link chia sẻ đầy đủ theo tên miền hiện tại (đã URL-encode)',
+  })
+  share_url?: string;
 
   @ApiProperty({ example: 0 })
   access_count: number;

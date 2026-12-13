@@ -20,6 +20,7 @@ import {
     sep,
 } from 'node:path';
 import { finished } from 'node:stream/promises';
+import { buildEncodedSharePath } from '../common/share-url.util.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MAX_UPLOAD_SIZE } from './files.constants.js';
 
@@ -217,7 +218,7 @@ export class FilesService {
             total_links: file.links.length,
             links: file.links.map((link) => ({
                 ...link,
-                share_path: `/${link.slug}`,
+                share_path: buildEncodedSharePath(link.slug),
             })),
         }));
     }
@@ -284,7 +285,7 @@ export class FilesService {
                 max_access_count: link.max_access_count,
                 access_count: link.access_count,
                 download_count: link.download_count,
-                share_path: `/${link.slug}`,
+                share_path: buildEncodedSharePath(link.slug),
                 teams: link.link_teams.map((t) => t.team),
                 allowed_emails: link.link_email_allowlist.map((e) => e.email),
                 created_at: link.created_at,

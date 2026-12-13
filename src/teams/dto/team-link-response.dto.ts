@@ -51,7 +51,7 @@ export class TeamLinkResponseDto {
   @ApiProperty({ example: 15 })
   download_count: number;
 
-  @ApiProperty({ example: 'http://localhost:3000/2/files/tai-lieu-nhom-a' })
+  @ApiProperty({ example: 'https://xfile.julylun.io.vn/g/10?path=%2F2%2Ffiles%2Ftai-lieu-nhom-a' })
   full_url: string;
 
   @ApiProperty({ type: TeamLinkFileDto })
