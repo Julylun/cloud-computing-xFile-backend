@@ -108,7 +108,7 @@ export class FilesService {
                 MAX_UPLOAD_SIZE
             ) {
                 throw new BadRequestException(
-                    'Tổng dung lượng upload không được vượt quá 500 MB',
+                    'Tổng dung lượng upload không được vượt quá 100 MB',
                 );
             }
 
