@@ -26,6 +26,7 @@ import { diskStorage } from 'multer';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { resolveFrontendBaseUrl } from '../common/share-url.util.js';
 import { GuestLinkResponseDto } from './dto/guest-link-response.dto.js';
 import { LinkResponseDto } from './dto/link-response.dto.js';
 import { LinksService } from './links.service.js';
@@ -98,8 +99,9 @@ export class GuestController {
   @UseInterceptors(FileInterceptor('file', guestMulterOptions))
   async uploadGuestFile(
     @UploadedFile() file: Express.Multer.File,
+    @Req() request: Request,
   ): Promise<GuestLinkResponseDto> {
-    return this.linksService.createGuestLink(file);
+    return this.linksService.createGuestLink(file, resolveFrontendBaseUrl(request));
   }
 
   /**
@@ -138,6 +140,7 @@ export class GuestController {
       uuid,
       undefined,
       request.headers['x-analytics-visitor-id'] as string | undefined,
+      resolveFrontendBaseUrl(request),
     );
   }
 

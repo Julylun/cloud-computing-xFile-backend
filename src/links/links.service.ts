@@ -6,11 +6,19 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
   PayloadTooLargeException,
   UnauthorizedException,
 } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import * as crypto from 'node:crypto';
+import {
+  buildEncodedSharePath,
+  buildShareUrl,
+  resolveFrontendBaseUrl,
+} from '../common/share-url.util.js';
+import { ShareNotificationService } from '../mail/share-notification.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StorageService } from '../storage/storage.service.js';
 import { CreateLinkDto } from './dto/create-link.dto.js';
@@ -30,6 +38,10 @@ export class LinksService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storageService: StorageService,
+    @Optional()
+    private readonly shareNotificationService?: ShareNotificationService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   /**
@@ -39,6 +51,7 @@ export class LinksService {
   async createLink(
     userId: number,
     dto: CreateLinkDto,
+    frontendBaseUrl?: string,
   ): Promise<LinkResponseDto> {
     if (!dto.file_id) {
       throw new BadRequestException('Vui lòng chỉ định file_id của file đã upload');
@@ -165,6 +178,16 @@ export class LinksService {
       }
     }
 
+    const normalizedAllowedEmails = dto.allowed_emails?.length
+      ? [
+          ...new Set(
+            dto.allowed_emails
+              .map((email) => email.toLowerCase().trim())
+              .filter(Boolean),
+          ),
+        ]
+      : [];
+
     // 5. Lưu Link kèm danh sách nhóm (link_teams) và danh sách email (link_email_allowlist)
     const createdLink = await this.prisma.$transaction(async (tx) => {
       return tx.link.create({
@@ -183,10 +206,10 @@ export class LinksService {
                 create: dto.team_ids.map((teamId) => ({ team_id: teamId })),
               }
             : undefined,
-          link_email_allowlist: dto.allowed_emails?.length
+          link_email_allowlist: normalizedAllowedEmails.length
             ? {
-                create: dto.allowed_emails.map((email) => ({
-                  email: email.toLowerCase().trim(),
+                create: normalizedAllowedEmails.map((email) => ({
+                  email,
                 })),
               }
             : undefined,
@@ -207,14 +230,36 @@ export class LinksService {
       });
     });
 
-    return this.mapToResponse(createdLink);
+    const baseUrl = frontendBaseUrl ?? resolveFrontendBaseUrl();
+    const shareUrl = buildShareUrl(baseUrl, createdLink.id, createdLink.slug);
+
+    await this.notifyRecipientsForNewLink({
+      linkId: createdLink.id,
+      sharerId: userId,
+      teamIds: dto.team_ids ?? [],
+      teamNames: createdLink.link_teams
+        ?.map((lt: any) => lt.team?.name)
+        .filter((name: unknown): name is string => typeof name === 'string' && Boolean(name)),
+      allowedEmails: normalizedAllowedEmails,
+      fileName: createdLink.title || createdLink.file.original_name,
+      fileSizeBytes: createdLink.file.size_bytes,
+      shareUrl,
+      accessMode: createdLink.access_mode,
+      expiresAt: createdLink.expires_at,
+      maxAccessCount: createdLink.max_access_count,
+    });
+
+    return this.mapToResponse(createdLink, baseUrl);
   }
 
   /**
    * B2 — Upload file cho khách vãng lai (Guest): Tối đa 50MB, tự động xóa sau 24h
    * Format link: guess/files/<uuid>
    */
-  async createGuestLink(file: Express.Multer.File): Promise<GuestLinkResponseDto> {
+  async createGuestLink(
+    file: Express.Multer.File,
+    frontendBaseUrl?: string,
+  ): Promise<GuestLinkResponseDto> {
     if (!file) {
       throw new BadRequestException('Vui lòng chọn file để upload');
     }
@@ -280,9 +325,11 @@ export class LinksService {
         return dbLink;
       });
 
+      const baseUrl = frontendBaseUrl ?? resolveFrontendBaseUrl();
       return {
         message: 'Upload file thành công! Bạn có thể copy link chia sẻ dưới đây.',
-        share_path: `/${result.slug}`,
+        share_path: buildEncodedSharePath(result.slug),
+        share_url: buildShareUrl(baseUrl, guestUuid, result.slug),
         slug: result.slug,
         expires_at: result.expires_at!,
         expires_in: '24 hours',
@@ -307,7 +354,10 @@ export class LinksService {
   /**
    * Lấy danh sách link do người dùng hiện tại tạo ra
    */
-  async getMyLinks(userId: number): Promise<LinkResponseDto[]> {
+  async getMyLinks(
+    userId: number,
+    frontendBaseUrl?: string,
+  ): Promise<LinkResponseDto[]> {
     const links = await this.prisma.link.findMany({
       where: {
         file: {
@@ -351,8 +401,9 @@ export class LinksService {
       }
     }
 
+    const baseUrl = frontendBaseUrl ?? resolveFrontendBaseUrl();
     return links.map((link) =>
-      this.mapToResponse({ ...link, view_count: viewCounts.get(link.id) ?? 0 }),
+      this.mapToResponse({ ...link, view_count: viewCounts.get(link.id) ?? 0 }, baseUrl),
     );
   }
 
@@ -482,7 +533,7 @@ export class LinksService {
         id: link.file.id,
         name: link.file.original_name,
         title: link.title,
-        share_path: `/${link.slug}`,
+        share_path: buildEncodedSharePath(link.slug),
       },
       period: { days, from: startDate, to: endDate },
       totals: {
@@ -511,6 +562,7 @@ export class LinksService {
   async getMyLinkDetail(
     userId: number,
     idOrSlug: string | number,
+    frontendBaseUrl?: string,
   ): Promise<LinkResponseDto> {
     const isNumericId = typeof idOrSlug === 'number' || /^\d+$/.test(String(idOrSlug).trim());
     const whereCondition = isNumericId
@@ -545,7 +597,7 @@ export class LinksService {
       throw new NotFoundException('Không tìm thấy link chia sẻ hoặc link đã bị xóa');
     }
 
-    return this.mapToResponse(link);
+    return this.mapToResponse(link, frontendBaseUrl ?? resolveFrontendBaseUrl());
   }
 
   /**
@@ -556,6 +608,7 @@ export class LinksService {
     slugParam: string,
     currentUser?: AuthenticatedUser,
     visitorId?: string,
+    frontendBaseUrl?: string,
   ): Promise<LinkResponseDto> {
     const isGuest =
       String(userIdParam).toLowerCase() === 'guess' ||
@@ -617,17 +670,23 @@ export class LinksService {
       );
     }
 
-    if (link.max_access_count !== null && link.download_count >= link.max_access_count) {
+    const isOwner =
+      currentUser !== undefined &&
+      link.file.owner_id !== null &&
+      currentUser.id === link.file.owner_id;
+
+    // Chủ file được truy cập và tải không giới hạn dù link đã đạt giới hạn lượt tải
+    if (!isOwner && link.max_access_count !== null && link.download_count >= link.max_access_count) {
       throw new ForbiddenException(
         `Link chia sẻ đã đạt giới hạn tối đa ${link.max_access_count} lần tải`,
       );
     }
 
-    if (currentUser?.id !== link.file.owner_id) {
+    if (!isOwner) {
       await this.recordAnalyticsEvent(link.id, LinkAnalyticsEventType.view, visitorId);
     }
 
-    return this.mapToResponse(link);
+    return this.mapToResponse(link, frontendBaseUrl ?? resolveFrontendBaseUrl());
   }
 
   /**
@@ -696,8 +755,13 @@ export class LinksService {
       );
     }
 
-    // 2. Kiểm tra giới hạn K lần tải (Max Access / Download Count)
-    if (link.max_access_count !== null && link.download_count >= link.max_access_count) {
+    const isOwner =
+      currentUser !== undefined &&
+      link.file.owner_id !== null &&
+      currentUser.id === link.file.owner_id;
+
+    // 2. Kiểm tra giới hạn K lần tải (Max Access / Download Count) - Chủ file không bị giới hạn
+    if (!isOwner && link.max_access_count !== null && link.download_count >= link.max_access_count) {
       throw new ForbiddenException(
         `Link chia sẻ đã đạt giới hạn tải tối đa (${link.max_access_count} lần)`,
       );
@@ -715,8 +779,6 @@ export class LinksService {
     }
 
     // 4. Kiểm tra phân quyền: Nhóm & Từng người (Team & Email Allowlist) - Chỉ áp dụng cho user link
-    const isOwner = currentUser?.id === link.file.owner_id;
-
     if (!isOwner && link.file.owner_id !== null) {
       const hasTeamRestrictions = link.link_teams.length > 0;
       const hasEmailRestrictions = link.link_email_allowlist.length > 0;
@@ -769,23 +831,25 @@ export class LinksService {
       throw new NotFoundException('File vật lý không còn tồn tại trên máy chủ');
     }
 
-    // 6. Tăng download_count và access_count
-    await this.prisma.$transaction([
-      this.prisma.link.update({
-        where: { id: link.id },
-        data: {
-          download_count: { increment: 1 },
-          access_count: { increment: 1 },
-        },
-      }),
-      this.prisma.linkAnalyticsEvent.create({
-        data: {
-          link_id: link.id,
-          event_type: LinkAnalyticsEventType.download,
-          visitor_hash: this.hashVisitorId(visitorId),
-        },
-      }),
-    ]);
+    // 6. Tăng download_count và access_count (lượt tải của chủ file không tính vào giới hạn lượt tải)
+    if (!isOwner) {
+      await this.prisma.$transaction([
+        this.prisma.link.update({
+          where: { id: link.id },
+          data: {
+            download_count: { increment: 1 },
+            access_count: { increment: 1 },
+          },
+        }),
+        this.prisma.linkAnalyticsEvent.create({
+          data: {
+            link_id: link.id,
+            event_type: LinkAnalyticsEventType.download,
+            visitor_hash: this.hashVisitorId(visitorId),
+          },
+        }),
+      ]);
+    }
 
     return {
       filePath,
@@ -900,10 +964,135 @@ export class LinksService {
     return crypto.randomBytes(6).toString('base64url');
   }
 
+  private async notifyRecipientsForNewLink(input: {
+    linkId: number;
+    sharerId: number;
+    teamIds: number[];
+    teamNames?: string[];
+    allowedEmails: string[];
+    fileName: string;
+    fileSizeBytes?: bigint;
+    shareUrl: string;
+    accessMode: LinkAccessMode;
+    expiresAt: Date | null;
+    maxAccessCount: number | null;
+  }): Promise<void> {
+    if (!this.shareNotificationService && !this.notificationsService) {
+      return;
+    }
+
+    const recipients = new Set<string>(
+      input.allowedEmails.map((email) => email.trim().toLowerCase()).filter(Boolean),
+    );
+    const teamRecipientUserIds = new Set<number>();
+
+    if (input.teamIds.length > 0) {
+      const teamMembers = await this.prisma.teamMember.findMany({
+        where: {
+          team_id: { in: input.teamIds },
+          team: { deleted_at: null },
+          user: { deleted_at: null, status: 'active' },
+        },
+        select: {
+          user_id: true,
+          user: {
+            select: { email: true },
+          },
+        },
+      });
+
+      for (const member of teamMembers) {
+        if (member.user_id !== input.sharerId) {
+          teamRecipientUserIds.add(member.user_id);
+          if (member.user?.email) {
+            recipients.add(member.user.email.trim().toLowerCase());
+          }
+        }
+      }
+    }
+
+    const directRecipientUserIds = new Set<number>();
+    if (
+      this.notificationsService &&
+      input.allowedEmails.length > 0 &&
+      typeof this.prisma.user?.findMany === 'function'
+    ) {
+      const matchedUsers = await this.prisma.user.findMany({
+        where: {
+          email: { in: input.allowedEmails },
+          deleted_at: null,
+          status: 'active',
+        },
+        select: { id: true },
+      });
+      for (const matched of matchedUsers) {
+        if (matched.id !== input.sharerId && !teamRecipientUserIds.has(matched.id)) {
+          directRecipientUserIds.add(matched.id);
+        }
+      }
+    }
+
+    if (
+      recipients.size === 0 &&
+      teamRecipientUserIds.size === 0 &&
+      directRecipientUserIds.size === 0
+    ) {
+      return;
+    }
+
+    const sharer =
+      typeof this.prisma.user?.findUnique === 'function'
+        ? await this.prisma.user.findUnique({
+            where: { id: input.sharerId },
+            select: { display_name: true, email: true, username: true },
+          })
+        : null;
+    const sharerName = sharer?.display_name || sharer?.username || 'Một thành viên xFile';
+
+    if (this.shareNotificationService && recipients.size > 0) {
+      await this.shareNotificationService.sendFileSharedNotification({
+        recipientEmails: [...recipients],
+        sharerName,
+        sharerEmail: sharer?.email,
+        fileName: input.fileName,
+        fileSizeBytes: input.fileSizeBytes,
+        shareUrl: input.shareUrl,
+        teamNames: input.teamNames,
+        accessMode: input.accessMode,
+        expiresAt: input.expiresAt,
+        maxAccessCount: input.maxAccessCount,
+      });
+    }
+
+    if (this.notificationsService) {
+      if (teamRecipientUserIds.size > 0) {
+        await this.notificationsService.createFileSharedNotifications({
+          recipientUserIds: [...teamRecipientUserIds],
+          sharerName,
+          fileName: input.fileName,
+          linkId: input.linkId,
+          shareUrl: input.shareUrl,
+          teamId: input.teamIds.length === 1 ? input.teamIds[0] : undefined,
+          teamNames: input.teamNames,
+        });
+      }
+      if (directRecipientUserIds.size > 0) {
+        await this.notificationsService.createFileSharedNotifications({
+          recipientUserIds: [...directRecipientUserIds],
+          sharerName,
+          fileName: input.fileName,
+          linkId: input.linkId,
+          shareUrl: input.shareUrl,
+        });
+      }
+    }
+  }
+
   /**
    * Map dữ liệu Prisma entity sang Response DTO
    */
-  private mapToResponse(link: any): LinkResponseDto {
+  private mapToResponse(link: any, frontendBaseUrl?: string): LinkResponseDto {
+    const baseUrl = frontendBaseUrl ?? resolveFrontendBaseUrl();
     return {
       id: link.id,
       slug: link.slug,
@@ -913,7 +1102,8 @@ export class LinksService {
       expiry_mode: link.expiry_mode,
       expires_at: link.expires_at,
       max_access_count: link.max_access_count,
-      share_path: `/${link.slug}`,
+      share_path: buildEncodedSharePath(link.slug),
+      share_url: buildShareUrl(baseUrl, link.id, link.slug),
       access_count: link.access_count,
       download_count: link.download_count,
       view_count: link.view_count ?? 0,

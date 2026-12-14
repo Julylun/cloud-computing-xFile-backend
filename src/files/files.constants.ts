@@ -10,7 +10,7 @@
 export const MAX_FILES = 1_000;
 
 /**
- * 500 MB tính theo byte.
+ * 100 MB tính theo byte.
  */
 export const MAX_UPLOAD_SIZE =
-  500 * 1024 * 1024;
+  100 * 1024 * 1024;

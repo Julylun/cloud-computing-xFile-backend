@@ -26,6 +26,7 @@ import {
 import type { Response } from 'express';
 import * as fs from 'node:fs';
 import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/jwt-auth.guard.js';
+import { resolveApiBaseUrl, resolveFrontendBaseUrl } from '../common/share-url.util.js';
 import { AddMemberDto } from './dto/add-member.dto.js';
 import { CreateTeamDto } from './dto/create-team.dto.js';
 import { DownloadByQrDto } from './dto/download-by-qr.dto.js';
@@ -345,7 +346,8 @@ export class TeamsController {
     @Param('linkId', ParseIntPipe) linkId: number,
   ): Promise<TeamQrResponseDto> {
     const baseUrl = this.getBaseUrl(req);
-    return this.teamsService.getTeamLinkQr(req.user.id, id, linkId, baseUrl);
+    const downloadBaseUrl = resolveApiBaseUrl(req, baseUrl);
+    return this.teamsService.getTeamLinkQr(req.user.id, id, linkId, baseUrl, downloadBaseUrl);
   }
 
   @Get(':id/links/:linkId/qr/image')
@@ -373,11 +375,6 @@ export class TeamsController {
   }
 
   private getBaseUrl(req: AuthenticatedRequest): string {
-    if (process.env.APP_URL) {
-      return process.env.APP_URL.replace(/\/$/, '');
-    }
-    const protocol = req.protocol ?? 'http';
-    const host = req.get('host') ?? 'localhost:3000';
-    return `${protocol}://${host}`;
+    return resolveFrontendBaseUrl(req);
   }
 }

@@ -4,11 +4,20 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import QRCode from 'qrcode';
 import type { AuthenticatedUser } from '../auth/jwt-auth.guard.js';
-import { ExpiryMode, LinkStatus, TeamRole } from '../generated/prisma/enums.js';
+import {
+  buildDownloadUrl,
+  buildShareUrl,
+  resolveApiBaseUrl,
+  resolveFrontendBaseUrl,
+} from '../common/share-url.util.js';
+import { ExpiryMode, LinkStatus, TeamInvitationStatus, TeamRole } from '../generated/prisma/enums.js';
 import { LinksService } from '../links/links.service.js';
+import { ShareNotificationService } from '../mail/share-notification.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AddMemberDto } from './dto/add-member.dto.js';
 import { CreateTeamDto } from './dto/create-team.dto.js';
@@ -32,13 +41,25 @@ type TeamWithMembers = {
     joined_at: Date;
     user: { id: number; email: string; display_name: string; username?: string };
   }>;
+  team_invitations?: Array<{
+    id: number;
+    invitee_id: number;
+    role: TeamRole;
+    created_at: Date;
+    invitee: { id: number; email: string; display_name: string };
+  }>;
 };
 
 @Injectable()
 export class TeamsService {
   constructor(
     private readonly prisma: PrismaService,
+    @Optional()
     private readonly linksService?: LinksService,
+    @Optional()
+    private readonly shareNotificationService?: ShareNotificationService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   /**
@@ -127,6 +148,15 @@ export class TeamsService {
                 },
               },
               orderBy: { joined_at: 'asc' },
+            },
+            team_invitations: {
+              where: { status: TeamInvitationStatus.pending },
+              include: {
+                invitee: {
+                  select: { id: true, email: true, display_name: true },
+                },
+              },
+              orderBy: { created_at: 'desc' },
             },
           },
         },
@@ -221,12 +251,43 @@ export class TeamsService {
       throw new ConflictException('Người dùng này đã là thành viên của team');
     }
 
-    await this.prisma.teamMember.create({
+    const existingInvite = await this.prisma.teamInvitation.findFirst({
+      where: {
+        team_id: teamId,
+        invitee_id: user.id,
+        status: TeamInvitationStatus.pending,
+      },
+    });
+    if (existingInvite) {
+      throw new ConflictException(
+        'Người dùng này đã có lời mời tham gia team đang chờ xác nhận',
+      );
+    }
+
+    const inviteRole = dto.role ?? TeamRole.member;
+    const invitation = await this.prisma.teamInvitation.create({
       data: {
         team_id: teamId,
-        user_id: user.id,
-        role: dto.role ?? TeamRole.member,
+        inviter_id: userId,
+        invitee_id: user.id,
+        role: inviteRole,
+        status: TeamInvitationStatus.pending,
       },
+    });
+
+    const inviterName =
+      callerMember.user?.display_name ||
+      callerMember.user?.username ||
+      callerMember.user?.email ||
+      'Team admin';
+
+    await this.notificationsService?.createTeamInviteNotification({
+      invitationId: invitation.id,
+      teamId: team.id,
+      teamName: team.name,
+      inviterName,
+      inviteeId: user.id,
+      role: inviteRole,
     });
 
     return this.getTeamDetail(team.owner_id, teamId);
@@ -394,7 +455,7 @@ export class TeamsService {
   async getTeamLinks(
     userId: number,
     teamId: number,
-    baseUrl = 'http://localhost:3000',
+    baseUrl = resolveFrontendBaseUrl(),
   ): Promise<TeamLinkResponseDto[]> {
     const team = await this.findTeamOrThrow(teamId);
     this.assertIsMember(team, userId);
@@ -442,7 +503,7 @@ export class TeamsService {
         expires_at: link.expires_at,
         status: link.status,
         download_count: link.download_count,
-        full_url: `${baseUrl}/${link.slug}`,
+        full_url: buildShareUrl(baseUrl, link.id, link.slug),
         file: {
           id: file.id,
           original_name: file.original_name,
@@ -468,7 +529,7 @@ export class TeamsService {
     userId: number,
     teamId: number,
     dto: ShareLinkTeamDto,
-    baseUrl = 'http://localhost:3000',
+    baseUrl = resolveFrontendBaseUrl(),
   ): Promise<TeamLinkResponseDto> {
     const team = await this.findTeamOrThrow(teamId);
     const callerMember = this.assertIsMember(team, userId);
@@ -540,6 +601,42 @@ export class TeamsService {
       },
     });
 
+    const shareUrl = buildShareUrl(baseUrl, link.id, link.slug);
+    const otherMembers = team.team_members.filter((member) => member.user_id !== userId);
+    const recipientEmails = otherMembers
+      .filter((member) => Boolean(member.user?.email))
+      .map((member) => member.user.email);
+    const recipientUserIds = otherMembers.map((member) => member.user_id);
+    const sharer = callerMember.user;
+    const sharerName = sharer?.display_name || sharer?.username || 'Một thành viên xFile';
+
+    if (this.shareNotificationService && recipientEmails.length > 0) {
+      await this.shareNotificationService.sendFileSharedNotification({
+        recipientEmails,
+        sharerName,
+        sharerEmail: sharer?.email,
+        fileName: link.title || link.file.original_name,
+        fileSizeBytes: link.file.size_bytes,
+        shareUrl,
+        teamNames: [team.name],
+        accessMode: link.access_mode,
+        expiresAt: link.expires_at,
+        maxAccessCount: link.max_access_count,
+      });
+    }
+
+    if (this.notificationsService && recipientUserIds.length > 0) {
+      await this.notificationsService.createFileSharedNotifications({
+        recipientUserIds,
+        sharerName,
+        fileName: link.title || link.file.original_name,
+        linkId: link.id,
+        shareUrl,
+        teamId: team.id,
+        teamNames: [team.name],
+      });
+    }
+
     const file = link.file;
     const uploader = file.owner ?? {
       id: 0,
@@ -556,7 +653,7 @@ export class TeamsService {
       expires_at: link.expires_at,
       status: link.status,
       download_count: link.download_count,
-      full_url: `${baseUrl}/${link.slug}`,
+      full_url: shareUrl,
       file: {
         id: file.id,
         original_name: file.original_name,
@@ -634,7 +731,8 @@ export class TeamsService {
     userId: number,
     teamId: number,
     linkId: number,
-    baseUrl = 'http://localhost:3000',
+    baseUrl = resolveFrontendBaseUrl(),
+    downloadBaseUrl = resolveApiBaseUrl(undefined, baseUrl),
   ): Promise<TeamQrResponseDto> {
     const team = await this.findTeamOrThrow(teamId);
     this.assertIsMember(team, userId);
@@ -655,8 +753,8 @@ export class TeamsService {
       throw new NotFoundException('Không tìm thấy link này trong danh sách chia sẻ của team');
     }
 
-    const shareUrl = `${baseUrl}/${linkTeam.link.slug}`;
-    const downloadUrl = `${baseUrl}/${linkTeam.link.slug}/download`;
+    const shareUrl = buildShareUrl(baseUrl, linkTeam.link.id, linkTeam.link.slug);
+    const downloadUrl = buildDownloadUrl(downloadBaseUrl, linkTeam.link.slug);
     const qrCodeDataUrl = await QRCode.toDataURL(shareUrl, {
       width: 320,
       margin: 2,
@@ -684,7 +782,7 @@ export class TeamsService {
     userId: number,
     teamId: number,
     linkId: number,
-    baseUrl = 'http://localhost:3000',
+    baseUrl = resolveFrontendBaseUrl(),
   ): Promise<Buffer> {
     const team = await this.findTeamOrThrow(teamId);
     this.assertIsMember(team, userId);
@@ -705,7 +803,7 @@ export class TeamsService {
       throw new NotFoundException('Không tìm thấy link này trong danh sách chia sẻ của team');
     }
 
-    const shareUrl = `${baseUrl}/${linkTeam.link.slug}`;
+    const shareUrl = buildShareUrl(baseUrl, linkTeam.link.id, linkTeam.link.slug);
     return QRCode.toBuffer(shareUrl, {
       width: 320,
       margin: 2,
@@ -743,21 +841,39 @@ export class TeamsService {
     }
 
     let clean = qrContent.trim();
-    // Bỏ hậu tố /download nếu có
-    clean = clean.replace(/\/download\/?$/i, '');
 
-    // Nếu là full URL thì trích xuất phần đường dẫn pathname
+    // Nếu là full URL thì ưu tiên đọc query param ?path=... (link trang chia sẻ FE) hoặc pathname
     try {
       if (/^https?:\/\//i.test(clean)) {
         const url = new URL(clean);
-        clean = url.pathname;
+        const queryPath = url.searchParams.get('path');
+        clean = queryPath ? queryPath : url.pathname;
+      } else if (clean.includes('?')) {
+        const dummy = new URL(clean.startsWith('/') ? `https://xfile.local${clean}` : `https://xfile.local/${clean}`);
+        const queryPath = dummy.searchParams.get('path');
+        if (queryPath) {
+          clean = queryPath;
+        }
       }
     } catch {
       // Giữ nguyên clean nếu URL parse không thành công
     }
 
+    // Giải mã URL-encoded nếu cần
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {
+      // Giữ nguyên nếu chuỗi không phải URI encoded hợp lệ
+    }
+
+    // Bỏ hậu tố /download nếu có
+    clean = clean.replace(/\/download\/?$/i, '');
+
+    // Bỏ tiền tố /api/backend hoặc /links nếu quét từ URL proxy/API
+    clean = clean.replace(/^\/?(api\/backend\/|links\/)/i, '');
+
     // Bỏ dấu / ở đầu
-    clean = clean.replace(/^\//, '');
+    clean = clean.replace(/^\/+/, '');
 
     // Khớp mẫu: <userId>/files/<slug> hoặc guess/files/<uuid>
     const match = clean.match(/^([^\/]+)\/files\/(.+)$/);
@@ -784,6 +900,15 @@ export class TeamsService {
             },
           },
           orderBy: { joined_at: 'asc' },
+        },
+        team_invitations: {
+          where: { status: TeamInvitationStatus.pending },
+          include: {
+            invitee: {
+              select: { id: true, email: true, display_name: true },
+            },
+          },
+          orderBy: { created_at: 'desc' },
         },
       },
     });
@@ -812,7 +937,7 @@ export class TeamsService {
   }
 
   private mapToResponse(team: TeamWithMembers): TeamResponseDto {
-    return {
+    const response: TeamResponseDto = {
       id: team.id,
       name: team.name,
       owner_id: team.owner_id,
@@ -825,5 +950,18 @@ export class TeamsService {
         joined_at: member.joined_at,
       })),
     };
+
+    if (team.team_invitations && team.team_invitations.length > 0) {
+      response.pending_invitations = team.team_invitations.map((invite) => ({
+        id: invite.id,
+        user_id: invite.invitee_id,
+        email: invite.invitee.email,
+        display_name: invite.invitee.display_name,
+        role: invite.role,
+        created_at: invite.created_at,
+      }));
+    }
+
+    return response;
   }
 }

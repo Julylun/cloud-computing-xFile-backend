@@ -11,14 +11,14 @@ export class TeamQrResponseDto {
   slug: string;
 
   @ApiProperty({
-    example: 'http://localhost:3000/2/files/tai-lieu-nhom-a',
-    description: 'Đường dẫn chia sẻ trực tiếp của file',
+    example: 'https://xfile.julylun.io.vn/g/10?path=%2F2%2Ffiles%2Ftai-lieu-nhom-a',
+    description: 'Đường dẫn chia sẻ của file (theo tên miền production, đã URL-encode)',
   })
   share_url: string;
 
   @ApiProperty({
-    example: 'http://localhost:3000/2/files/tai-lieu-nhom-a/download',
-    description: 'Đường dẫn tải trực tiếp file về máy',
+    example: 'https://xfile.julylun.io.vn/api/backend/2/files/tai-lieu-nhom-a/download',
+    description: 'Đường dẫn tải trực tiếp file về máy (đã URL-encode)',
   })
   download_url: string;
 

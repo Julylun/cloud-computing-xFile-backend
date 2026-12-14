@@ -21,6 +21,7 @@ import type { Response } from 'express';
 import * as fs from 'node:fs';
 import { type AuthenticatedRequest } from '../auth/jwt-auth.guard.js';
 import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard.js';
+import { resolveFrontendBaseUrl } from '../common/share-url.util.js';
 import { LinkResponseDto } from './dto/link-response.dto.js';
 import { LinksService } from './links.service.js';
 
@@ -52,6 +53,7 @@ export class UserFilesController {
       slug,
       req.user,
       req.headers['x-analytics-visitor-id'] as string | undefined,
+      resolveFrontendBaseUrl(req),
     );
   }
 
